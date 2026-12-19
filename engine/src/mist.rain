@@ -1898,7 +1898,7 @@ pub fn collect_world_shot_prep(world: read World, has_scene: Bool, scene_raw: re
             }
             ok(sc0) => {
                 with sc = sc0 {
-                    cam = Scene.scene_camera(read sc)
+                    cam = Scene.resolve_scene_camera(Scene.scene_camera(read sc), read world, Scene.scene_camera_follow_player(read sc))
                     let ln = Scene.scene_light_count(read sc)
                     for i in 0 .. ln {
                         match Scene.scene_light_at(read sc, i) {
@@ -2148,16 +2148,74 @@ pub struct PinReconstructOut {
     err_kind: MistError
 }
 
+pub struct SceneCamConfig {
+    base_cam: SceneCamera,
+    follow_player: Bool
+}
+
 pub struct PlaySimConfig {
     scene_path: Bytes,
     scene_sha256: Bytes,
     build_id: Bytes,
     cam: SceneCamera,
+    follow_player: Bool,
     viewport_w: Int,
     viewport_h: Int,
     read_only: Bool,
     model_res: Int,
     model_workers: Int
+}
+
+pub fn scene_base_cam_and_follow(has_scene: Bool, scene_raw: read Bytes) -> SceneCamConfig {
+    let def_cam = SceneCamera { projection: PROJ_PERSPECTIVE, pos: Geometry.vec3(0.0, 5.5, 11.0), look_at: Geometry.vec3(2.0, 1.5, 0.0), up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 55.0, ortho_height: 8.0, near: 0.1, far: 200.0 }
+    if not has_scene {
+        return SceneCamConfig { base_cam: def_cam, follow_player: false }
+    }
+    match parse_scene_bytes(read scene_raw) {
+        err(_) => {
+            return SceneCamConfig { base_cam: def_cam, follow_player: false }
+        }
+        ok(sc0) => {
+            with sc = sc0 {
+                return SceneCamConfig { base_cam: Scene.scene_camera(read sc), follow_player: Scene.scene_camera_follow_player(read sc) }
+            } close free_scene(take sc)
+        }
+    }
+}
+
+pub fn scene_resolve_camera(base_cam: SceneCamera, world: read World, follow_player: Bool) -> SceneCamera {
+    return Scene.resolve_scene_camera(base_cam, read world, follow_player)
+}
+
+pub fn replay_new_visitor_hud() -> Result(StateVisitor, MistError) {
+    return map_err(Replay.new_visitor(), |_| => MistError.Oom)
+}
+
+pub fn replay_free_visitor_hud(v: take StateVisitor) -> Unit {
+    Replay.free_visitor(take v)
+}
+
+pub fn replay_reset_capture_hud(v: inout StateVisitor) -> Unit {
+    Replay.visitor_reset_capture(inout v)
+}
+
+pub fn replay_format_hud(v: read StateVisitor) -> Bytes {
+    return Replay.visitor_format_hud(read v)
+}
+
+pub fn extract_hud_from_app_pure[G: GameApp](app: read G) -> Bytes {
+    match Mist.replay_new_visitor_hud() {
+        err(_) => {
+            return ""
+        }
+        ok(v0) => {
+            with var v = v0 {
+                Mist.replay_reset_capture_hud(inout v)
+                GameApp.visit_state(read app, inout v)
+                return Mist.replay_format_hud(read v)
+            } close Mist.replay_free_visitor_hud(take v)
+        }
+    }
 }
 
 pub fn env_flag_is_one(key: read Bytes) -> Bool with Env {
@@ -2798,6 +2856,10 @@ pub fn srv_hub_publish_pkt_only(h: inout PlayHub, pkt: read Bytes, seq: Int) -> 
     Server.hub_publish_pkt_only(inout h, read pkt, seq)
 }
 
+pub fn srv_hub_set_hud(h: inout PlayHub, hud: read Bytes) -> Unit {
+    Server.hub_set_hud(inout h, read hud)
+}
+
 pub fn srv_serve_play_loop(listener: read TcpListener, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Unit with Net, Files, Clock {
     Server.serve_play_loop(read listener, hub_c, read cfg)
 }
@@ -3120,13 +3182,15 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                     let st_now = when (read app_c, read world_c) {
                                         let tk = Mist.world_tick(read world_c)
                                         let dg = unwrap_or(Mist.world_digest_only_pure(read app_c, read world_c), "")
-                                        yield WorldSnapOut { tick: tk, tick_digest_64: dg, snap_json: "" }
+                                        let hud = Mist.extract_hud_from_app_pure(read app_c)
+                                        yield WorldSnapOut { tick: tk, tick_digest_64: dg, snap_json: hud }
                                     }
                                     let cur_seq = when (read hub_c) {
                                         yield Mist.srv_hub_next_seq(read hub_c)
                                     }
                                     let pkt_r = when (read world_c) {
-                                        yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, st_now.tick, cur_seq, 1, read pin_anchors)
+                                        let act_cam = Mist.scene_resolve_camera(sim_cfg.cam, read world_c, sim_cfg.follow_player)
+                                        yield Mist.play_encode_frame_packet(read world_c, read cache, act_cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, st_now.tick, cur_seq, 1, read pin_anchors)
                                     }
                                     let hlen_now = Mist.play_history_len(read hist)
                                     let p_flag = paused
@@ -3135,6 +3199,7 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                             let tk_h = st_now.tick
                                             when (inout hub_c) {
                                                 Mist.srv_hub_publish_frame(inout hub_c, p_flag, read pk, cur_seq, tk_h, read st_now.tick_digest_64, hlen_now)
+                                                Mist.srv_hub_set_hud(inout hub_c, read st_now.snap_json)
                                             }
                                         }
                                         err(_) => {
@@ -3156,7 +3221,8 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                         yield Mist.world_tick(read world_c)
                                     }
                                     let pres = when (read world_c) {
-                                        yield Mist.play_pick_world(read world_c, read cache, sim_cfg.cam, pkreq.uv_x, pkreq.uv_y, asp)
+                                        let act_cam = Mist.scene_resolve_camera(sim_cfg.cam, read world_c, sim_cfg.follow_player)
+                                        yield Mist.play_pick_world(read world_c, read cache, act_cam, pkreq.uv_x, pkreq.uv_y, asp)
                                     }
                                     match pres {
                                         ok(pr) => {
@@ -3218,8 +3284,11 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                                                 }
                                                                 ok(pin_id) => {
                                                                     let asp = int_to_float(pcreq.viewport_w) / int_to_float(pcreq.viewport_h)
+                                                                    let pin_cam = when (read world_c) {
+                                                                        yield Mist.scene_resolve_camera(sim_cfg.cam, read world_c, sim_cfg.follow_player)
+                                                                    }
                                                                     let pres = when (read world_c) {
-                                                                        yield Mist.play_pick_world(read world_c, read cache, sim_cfg.cam, pcreq.uv_x, pcreq.uv_y, asp)
+                                                                        yield Mist.play_pick_world(read world_c, read cache, pin_cam, pcreq.uv_x, pcreq.uv_y, asp)
                                                                     }
                                                                     let snap_r = when (read app_c, read world_c) {
                                                                         yield Mist.world_snapshot_and_digest_pure(read app_c, read world_c)
@@ -3256,7 +3325,7 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                                                                             ok(ep0) => {
                                                                                                 with ep = ep0 {
                                                                                                     let bp_r = when (read world_c) {
-                                                                                                        yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, pcreq.viewport_w, pcreq.viewport_h, so.tick, 1, 1, read ep)
+                                                                                                        yield Mist.play_encode_frame_packet(read world_c, read cache, pin_cam, read lights, pcreq.viewport_w, pcreq.viewport_h, so.tick, 1, 1, read ep)
                                                                                                     }
                                                                                                     match bp_r {
                                                                                                         ok(bpkt) => {
@@ -3273,7 +3342,7 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                                                                         if ok_s1 and ok_s2 and ok_s3 {
                                                                                             match Mist.play_target_from_pick(read pr, pcreq.uv_x, pcreq.uv_y) {
                                                                                                 ok(tgt) => {
-                                                                                                    let rec = PinRecord { schema_version: PINS_SCHEMA_VERSION, id: pin_id, mode: unwrap_or(bytes_clone(read pr.mode), "scene"), status: "open", revisions: PinRevisions { state_schema_version: STATE_SCHEMA_VERSION, game_build_sha256: unwrap_or(bytes_clone(read sim_cfg.build_id), ""), scene_sha256: unwrap_or(bytes_clone(read sim_cfg.scene_sha256), ""), recipe_sha256: rsha, mesh_sha256: msha }, playback: PinPlayback { has_playback: true, tick: so.tick, tick_digest_64: so.tick_digest_64, replay_path: tape_p, snapshot_path: snap_p, scene_path: unwrap_or(bytes_clone(read sim_cfg.scene_path), "") }, model_review: Mist.pins_empty_model_review(), target: tgt, camera: PinCamera { cam: sim_cfg.cam, viewport_w: pcreq.viewport_w, viewport_h: pcreq.viewport_h }, note: pcreq.note, before_screenshot: before_p, idempotency_key: pcreq.idempotency_key, resolution: Mist.pins_empty_resolution() }
+                                                                                                    let rec = PinRecord { schema_version: PINS_SCHEMA_VERSION, id: pin_id, mode: unwrap_or(bytes_clone(read pr.mode), "scene"), status: "open", revisions: PinRevisions { state_schema_version: STATE_SCHEMA_VERSION, game_build_sha256: unwrap_or(bytes_clone(read sim_cfg.build_id), ""), scene_sha256: unwrap_or(bytes_clone(read sim_cfg.scene_sha256), ""), recipe_sha256: rsha, mesh_sha256: msha }, playback: PinPlayback { has_playback: true, tick: so.tick, tick_digest_64: so.tick_digest_64, replay_path: tape_p, snapshot_path: snap_p, scene_path: unwrap_or(bytes_clone(read sim_cfg.scene_path), "") }, model_review: Mist.pins_empty_model_review(), target: tgt, camera: PinCamera { cam: pin_cam, viewport_w: pcreq.viewport_w, viewport_h: pcreq.viewport_h }, note: pcreq.note, before_screenshot: before_p, idempotency_key: pcreq.idempotency_key, resolution: Mist.pins_empty_resolution() }
                                                                                                     match Mist.pins_append_checked(inout m, rec, pcreq.expected_rev) {
                                                                                                         ok(saved) => {
                                                                                                             if is_ok(Mist.pins_save_atomic(read m)) {
@@ -3282,7 +3351,7 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                                                                                                     yield Mist.srv_hub_next_seq(read hub_c)
                                                                                                                 }
                                                                                                                 let upk = when (read world_c) {
-                                                                                                                    yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, so.tick, cur_seq, 1, read pin_anchors)
+                                                                                                                    yield Mist.play_encode_frame_packet(read world_c, read cache, pin_cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, so.tick, cur_seq, 1, read pin_anchors)
                                                                                                                 }
                                                                                                                 match upk {
                                                                                                                     ok(pk) => {
@@ -3495,13 +3564,15 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                             let st_now = when (read app_c, read world_c) {
                                 let tk = Mist.world_tick(read world_c)
                                 let dg = unwrap_or(Mist.world_digest_only_pure(read app_c, read world_c), "")
-                                yield WorldSnapOut { tick: tk, tick_digest_64: dg, snap_json: "" }
+                                let hud = Mist.extract_hud_from_app_pure(read app_c)
+                                yield WorldSnapOut { tick: tk, tick_digest_64: dg, snap_json: hud }
                             }
                             let cur_seq = when (read hub_c) {
                                 yield Mist.srv_hub_next_seq(read hub_c)
                             }
                             let pkt_r = when (read world_c) {
-                                yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, st_now.tick, cur_seq, 1, read pin_anchors)
+                                let act_cam = Mist.scene_resolve_camera(sim_cfg.cam, read world_c, sim_cfg.follow_player)
+                                yield Mist.play_encode_frame_packet(read world_c, read cache, act_cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, st_now.tick, cur_seq, 1, read pin_anchors)
                             }
                             let hlen_now = Mist.play_history_len(read hist)
                             match pkt_r {
@@ -3509,6 +3580,7 @@ pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_
                                     let tk_h = st_now.tick
                                     when (inout hub_c) {
                                         Mist.srv_hub_publish_frame(inout hub_c, false, read pk, cur_seq, tk_h, read st_now.tick_digest_64, hlen_now)
+                                        Mist.srv_hub_set_hud(inout hub_c, read st_now.snap_json)
                                     }
                                 }
                                 err(_) => {
@@ -3577,16 +3649,21 @@ pub fn exec_play_mode[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: rea
                 with var hist = try Mist.play_new_history() {
                     _ = Mist.play_history_record_snap(inout hist, 0, read snap0.snap_json)
                     with lights_copy = try Mist.shot_prep_copy_lights(read prep) {
-                        let play_cam = Mist.shot_prep_camera(read prep)
+                        let cam_cfg = Mist.scene_base_cam_and_follow(req.has_scene, read req.scene_raw)
+                        let hud0 = when (read app_c) {
+                            yield Mist.extract_hud_from_app_pure(read app_c)
+                        }
                         with var init_pins = try map_err(list_new(PacketPinInput, 32), |_| => MistError.Oom) {
                             Mist.load_manifest_pin_anchors_io(inout init_pins)
                             let pkt0_r = when (read world_c) {
-                                yield Mist.play_encode_frame_packet(read world_c, read cache, play_cam, read lights_copy, req.shot_w, req.shot_h, 0, 1, 1, read init_pins)
+                                let act_cam0 = Mist.scene_resolve_camera(cam_cfg.base_cam, read world_c, cam_cfg.follow_player)
+                                yield Mist.play_encode_frame_packet(read world_c, read cache, act_cam0, read lights_copy, req.shot_w, req.shot_h, 0, 1, 1, read init_pins)
                             }
                             match pkt0_r {
                                 ok(pk0) => {
                                     when (inout hub_c) {
                                         Mist.srv_hub_publish_frame(inout hub_c, false, read pk0, 1, 0, read snap0.tick_digest_64, 0)
+                                        Mist.srv_hub_set_hud(inout hub_c, read hud0)
                                     }
                                 }
                                 err(_) => {
@@ -3623,7 +3700,7 @@ pub fn exec_play_mode[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: rea
                                     }
                                 }
                                 let srv_cfg = ServerConfig { host: unwrap_or(bytes_clone(read req.play_host), "127.0.0.1"), port: actual_port, public_origin: oi.public_origin, expected_host: oi.expected_host, is_https: oi.is_https, web_dir_path: web_dir_use, session_token: sess_tok, control_token: ctrl_tok, read_only: read_only, max_clients: DEFAULT_MAX_CLIENTS, ws_send_timeout_ms: req.ws_send_timeout_ms }
-                                let sim_cfg = PlaySimConfig { scene_path: unwrap_or(bytes_clone(read req.scene_path), ""), scene_sha256: scene_meta.mesh_sha256, build_id: build_id, cam: play_cam, viewport_w: req.shot_w, viewport_h: req.shot_h, read_only: read_only, model_res: req.model_res, model_workers: req.model_workers }
+                                let sim_cfg = PlaySimConfig { scene_path: unwrap_or(bytes_clone(read req.scene_path), ""), scene_sha256: scene_meta.mesh_sha256, build_id: build_id, cam: cam_cfg.base_cam, follow_player: cam_cfg.follow_player, viewport_w: req.shot_w, viewport_h: req.shot_h, read_only: read_only, model_res: req.model_res, model_workers: req.model_workers }
                                 scope {
                                     spawn [take listener, hub_c, srv_cfg] {
                                         Mist.srv_serve_play_loop_owned(take listener, hub_c, read srv_cfg)

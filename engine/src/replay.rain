@@ -369,6 +369,109 @@ pub fn visitor_record_count(v: read StateVisitor) -> Int {
     return list_len(read v.records)
 }
 
+pub fn visitor_format_hud(v: read StateVisitor) -> Bytes {
+    var beacons_lit = 0
+    var beacons_total = 0
+    var score = 0
+    var won = false
+    var failed = false
+    let n = list_len(read v.records)
+    for i in 0 .. n {
+        match list_get(read v.records, i) {
+            ok(rec) => {
+                if bytes_eq(read rec.field, "beacons_lit") {
+                    match rec.val {
+                        StateVal.VInt(x) => {
+                            beacons_lit = x
+                        }
+                        _ => {
+                        }
+                    }
+                } else if bytes_eq(read rec.field, "beacons_total") {
+                    match rec.val {
+                        StateVal.VInt(x) => {
+                            beacons_total = x
+                        }
+                        _ => {
+                        }
+                    }
+                } else if bytes_eq(read rec.field, "score") {
+                    match rec.val {
+                        StateVal.VInt(x) => {
+                            score = x
+                        }
+                        _ => {
+                        }
+                    }
+                } else if bytes_eq(read rec.field, "won") {
+                    match rec.val {
+                        StateVal.VBool(b) => {
+                            won = b
+                        }
+                        _ => {
+                        }
+                    }
+                } else if bytes_eq(read rec.field, "failed") {
+                    match rec.val {
+                        StateVal.VBool(b) => {
+                            failed = b
+                        }
+                        _ => {
+                        }
+                    }
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    if beacons_total <= 0 {
+        return ""
+    }
+    match buf_new(96) {
+        err(_) => {
+            return ""
+        }
+        ok(b0) => {
+            with var b = b0 {
+                var ok_b = true
+                if won {
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice("Victory · ")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, beacons_lit))
+                    ok_b = ok_b and is_ok(buf_push_byte(inout b, 47))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, beacons_total))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(" Beacons · Score ")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, score))
+                } else if failed {
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice("Fell · ")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, beacons_lit))
+                    ok_b = ok_b and is_ok(buf_push_byte(inout b, 47))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, beacons_total))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(" Beacons · Reset to retry")))
+                } else {
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice("Beacons ")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, beacons_lit))
+                    ok_b = ok_b and is_ok(buf_push_byte(inout b, 47))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, beacons_total))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(" · Score ")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, score))
+                }
+                if ok_b {
+                    match buf_slice(read b, 0, buf_len(read b)) {
+                        ok(sl) => {
+                            return unwrap_or(bytes_from_slice(sl), "")
+                        }
+                        err(_) => {
+                            return ""
+                        }
+                    }
+                }
+                return ""
+            } close buf_free(take b)
+        }
+    }
+}
+
 fn visitor_capture_push[r1, r2, r3](v: inout StateVisitor, owner: Slice(r1), comp: Slice(r2), field: Slice(r3), val: StateVal) -> Unit {
     if v.oom or list_len(read v.records) >= MAX_SNAPSHOT_RECORDS {
         v.oom = true

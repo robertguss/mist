@@ -828,49 +828,64 @@ fn eval_primitive_dist(nd: read SdfNode, p: Vec3) -> Float64 {
     return Math.hypot(qx, p.y) - nd.p1
 }
 
+fn point_outside_aabb(box: Aabb, p: Vec3) -> Bool {
+    return p.x < box.min.x or p.x > box.max.x or p.y < box.min.y or p.y > box.max.y or p.z < box.min.z or p.z > box.max.z
+}
+
 fn eval_dist_rec(nodes: read List(SdfNode), idx: Int, p: Vec3, depth: Int) -> Float64 {
     if depth > MAX_SDF_DEPTH or idx < 0 or idx >= list_len(read nodes) {
         return 1.0e6
     }
-    let nd = nodes[idx]
-    if nd.op <= OP_TORUS {
-        return eval_primitive_dist(read nd, p)
+    let op = nodes[idx].op
+    if op <= OP_TORUS {
+        return eval_primitive_dist(read nodes[idx], p)
     }
-    if nd.op == OP_TRANSLATE {
-        return eval_dist_rec(read nodes, nd.left, Geometry.vec3_sub(p, nd.v0), depth +% 1)
+    let left_i = nodes[idx].left
+    if op == OP_TRANSLATE {
+        return eval_dist_rec(read nodes, left_i, Geometry.vec3_sub(p, nodes[idx].v0), depth +% 1)
     }
-    if nd.op == OP_ROTATE {
-        let lp = Geometry.quat_rotate_vec3(Geometry.quat_conj(nd.rot), p)
-        return eval_dist_rec(read nodes, nd.left, lp, depth +% 1)
+    if op == OP_ROTATE {
+        let lp = Geometry.quat_rotate_vec3(Geometry.quat_conj(nodes[idx].rot), p)
+        return eval_dist_rec(read nodes, left_i, lp, depth +% 1)
     }
-    if nd.op == OP_UNIFORM_SCALE {
-        let inv = 1.0 / nd.p0
-        return eval_dist_rec(read nodes, nd.left, Geometry.vec3_scale(p, inv), depth +% 1) * nd.p0
+    if op == OP_UNIFORM_SCALE {
+        let sc = nodes[idx].p0
+        let inv = 1.0 / sc
+        return eval_dist_rec(read nodes, left_i, Geometry.vec3_scale(p, inv), depth +% 1) * sc
     }
-    if nd.op == OP_REFLECT_X {
-        return eval_dist_rec(read nodes, nd.left, Geometry.vec3(-p.x, p.y, p.z), depth +% 1)
+    if op == OP_REFLECT_X {
+        return eval_dist_rec(read nodes, left_i, Geometry.vec3(-p.x, p.y, p.z), depth +% 1)
     }
-    if nd.op == OP_REFLECT_Y {
-        return eval_dist_rec(read nodes, nd.left, Geometry.vec3(p.x, -p.y, p.z), depth +% 1)
+    if op == OP_REFLECT_Y {
+        return eval_dist_rec(read nodes, left_i, Geometry.vec3(p.x, -p.y, p.z), depth +% 1)
     }
-    if nd.op == OP_REFLECT_Z {
-        return eval_dist_rec(read nodes, nd.left, Geometry.vec3(p.x, p.y, -p.z), depth +% 1)
+    if op == OP_REFLECT_Z {
+        return eval_dist_rec(read nodes, left_i, Geometry.vec3(p.x, p.y, -p.z), depth +% 1)
     }
-    let dl = eval_dist_rec(read nodes, nd.left, p, depth +% 1)
-    let dr = eval_dist_rec(read nodes, nd.right, p, depth +% 1)
-    if nd.op == OP_UNION {
+    let right_i = nodes[idx].right
+    let dl = eval_dist_rec(read nodes, left_i, p, depth +% 1)
+    if op == OP_UNION {
+        if dl <= 0.0 and right_i >= 0 and right_i < list_len(read nodes) and point_outside_aabb(nodes[right_i].outer_aabb, p) {
+            return dl
+        }
+        let dr = eval_dist_rec(read nodes, right_i, p, depth +% 1)
         return float_min(dl, dr)
     }
-    if nd.op == OP_SMOOTH_UNION {
-        let k = nd.p0
+    if op == OP_SUBTRACT {
+        if dl >= 0.0 and right_i >= 0 and right_i < list_len(read nodes) and point_outside_aabb(nodes[right_i].outer_aabb, p) {
+            return dl
+        }
+        let dr = eval_dist_rec(read nodes, right_i, p, depth +% 1)
+        return float_max(dl, -dr)
+    }
+    let dr = eval_dist_rec(read nodes, right_i, p, depth +% 1)
+    if op == OP_SMOOTH_UNION {
+        let k = nodes[idx].p0
         let h = Math.clamp(0.5 + 0.5 * (dr - dl) / k, 0.0, 1.0)
         return Math.lerp(dr, dl, h) - k * h * (1.0 - h)
     }
-    if nd.op == OP_SUBTRACT {
-        return float_max(dl, -dr)
-    }
-    if nd.op == OP_SMOOTH_SUBTRACT {
-        let k = nd.p0
+    if op == OP_SMOOTH_SUBTRACT {
+        let k = nodes[idx].p0
         let h = Math.clamp(0.5 - 0.5 * (dl + dr) / k, 0.0, 1.0)
         return Math.lerp(dl, -dr, h) + k * h * (1.0 - h)
     }

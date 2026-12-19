@@ -289,6 +289,35 @@ html, body {
   color: var(--ink);
 }
 
+.game-hud-pill {
+  position: absolute;
+  top: max(68px, calc(env(safe-area-inset-top) + 56px));
+  left: max(14px, env(safe-area-inset-left));
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  z-index: 19;
+  pointer-events: none;
+}
+
+.game-hud-pill.hud-win {
+  border-color: var(--live);
+  color: var(--live);
+}
+
+.game-hud-pill.hud-fail {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
 .pin-banner {
   position: absolute;
   top: 72px;
@@ -788,6 +817,13 @@ html, body {
   .scrubber-meta {
     font-size: 11px;
     flex-shrink: 0;
+  }
+
+  .game-hud-pill {
+    top: max(60px, calc(env(safe-area-inset-top) + 48px));
+    left: max(10px, env(safe-area-inset-left));
+    padding: 4px 10px;
+    font-size: 11px;
   }
 
   .pin-banner {

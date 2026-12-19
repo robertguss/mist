@@ -110,6 +110,7 @@ pub linear struct PlayHub {
     max_recorded_tick: Int,
     scene_rev: Int,
     scene_name: Bytes,
+    hud_text: Bytes,
     has_input: Bool,
     input_seq: Int,
     input_move_x: Int,
@@ -139,11 +140,11 @@ struct WsPollOut {
 pub fn new_play_hub(max_clients: Int, scene_name: read Bytes) -> Result(PlayHub, ServerError) {
     let sn = try map_err(bytes_clone(read scene_name), |_| => ServerError.Oom)
     let mb = try map_err(list_new(MeshBlobEntry, 8), |_| => ServerError.Oom)
-    return ok(PlayHub { running: true, paused: false, active_clients: 0, max_clients: max_clients, latest_pkt: "", latest_seq: 0, latest_tick: 0, latest_digest: "", max_recorded_tick: 0, scene_rev: 1, scene_name: sn, has_input: false, input_seq: 0, input_move_x: 0, input_move_z: 0, input_buttons: 0, mesh_blobs: mb, cmd_busy: false, cmd_kind: HUB_CMD_NONE, cmd_payload: "", cmd_done: false, cmd_status: 200, cmd_resp_json: "" })
+    return ok(PlayHub { running: true, paused: false, active_clients: 0, max_clients: max_clients, latest_pkt: "", latest_seq: 0, latest_tick: 0, latest_digest: "", max_recorded_tick: 0, scene_rev: 1, scene_name: sn, hud_text: "", has_input: false, input_seq: 0, input_move_x: 0, input_move_z: 0, input_buttons: 0, mesh_blobs: mb, cmd_busy: false, cmd_kind: HUB_CMD_NONE, cmd_payload: "", cmd_done: false, cmd_status: 200, cmd_resp_json: "" })
 }
 
 pub fn free_play_hub(h: take PlayHub) -> Unit {
-    let PlayHub { running: _, paused: _, active_clients: _, max_clients: _, latest_pkt: _, latest_seq: _, latest_tick: _, latest_digest: _, max_recorded_tick: _, scene_rev: _, scene_name: _, has_input: _, input_seq: _, input_move_x: _, input_move_z: _, input_buttons: _, mesh_blobs: mb, cmd_busy: _, cmd_kind: _, cmd_payload: _, cmd_done: _, cmd_status: _, cmd_resp_json: _ } = h
+    let PlayHub { running: _, paused: _, active_clients: _, max_clients: _, latest_pkt: _, latest_seq: _, latest_tick: _, latest_digest: _, max_recorded_tick: _, scene_rev: _, scene_name: _, hud_text: _, has_input: _, input_seq: _, input_move_x: _, input_move_z: _, input_buttons: _, mesh_blobs: mb, cmd_busy: _, cmd_kind: _, cmd_payload: _, cmd_done: _, cmd_status: _, cmd_resp_json: _ } = h
     list_free(take mb)
 }
 
@@ -205,6 +206,10 @@ pub fn hub_publish_frame(h: inout PlayHub, paused: Bool, pkt: read Bytes, seq: I
 pub fn hub_publish_pkt_only(h: inout PlayHub, pkt: read Bytes, seq: Int) -> Unit {
     h.latest_pkt = unwrap_or(bytes_clone(read pkt), "")
     h.latest_seq = seq
+}
+
+pub fn hub_set_hud(h: inout PlayHub, hud: read Bytes) -> Unit {
+    h.hud_text = unwrap_or(bytes_clone(read hud), "")
 }
 
 pub fn encode_mesh_blob(model_id: Int, mesh: read ExtractedModel) -> Result(Bytes, ServerError) {
@@ -1082,6 +1087,8 @@ fn encode_hub_state_json(hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Bytes 
                     ok_b = ok_b and is_ok(Replay.append_json_escaped(inout b, read hub_c.latest_digest))
                     ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"scene_name\":")))
                     ok_b = ok_b and is_ok(Replay.append_json_escaped(inout b, read hub_c.scene_name))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"hud\":")))
+                    ok_b = ok_b and is_ok(Replay.append_json_escaped(inout b, read hub_c.hud_text))
                     ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"meshes\":[")))
                     let mn = list_len(read hub_c.mesh_blobs)
                     for i in 0 .. mn {

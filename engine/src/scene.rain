@@ -67,6 +67,7 @@ pub linear struct SceneData {
     gravity: Float64,
     rng_seed: Int,
     camera: SceneCamera,
+    follow_player: Bool,
     lights: List(SceneLight),
     entities: List(SceneEntityDef),
     raw_json: Bytes,
@@ -103,7 +104,7 @@ pub fn empty_scene() -> Result(SceneData, SceneDiagnostic) {
                     return err(diag(SceneErrorKind.Oom, "", "out of memory"))
                 }
                 ok(entities) => {
-                    return ok(SceneData { schema_version: SCENE_SCHEMA_VERSION, name: "empty", gravity: -24.0, rng_seed: 1, camera: default_camera(), lights: lights, entities: entities, raw_json: "{}", scene_sha256: "" })
+                    return ok(SceneData { schema_version: SCENE_SCHEMA_VERSION, name: "empty", gravity: -24.0, rng_seed: 1, camera: default_camera(), follow_player: false, lights: lights, entities: entities, raw_json: "{}", scene_sha256: "" })
                 }
             }
         }
@@ -111,7 +112,7 @@ pub fn empty_scene() -> Result(SceneData, SceneDiagnostic) {
 }
 
 pub fn free_scene(s: take SceneData) -> Unit {
-    let SceneData { schema_version: _, name: _, gravity: _, rng_seed: _, camera: _, lights: ls, entities: es, raw_json: _, scene_sha256: _ } = s
+    let SceneData { schema_version: _, name: _, gravity: _, rng_seed: _, camera: _, follow_player: _, lights: ls, entities: es, raw_json: _, scene_sha256: _ } = s
     list_free(take es)
     list_free(take ls)
 }
@@ -142,6 +143,45 @@ pub fn scene_light_count(s: read SceneData) -> Int {
 
 pub fn scene_camera(s: read SceneData) -> SceneCamera {
     return s.camera
+}
+
+pub fn scene_camera_follow_player(s: read SceneData) -> Bool {
+    return s.follow_player
+}
+
+pub fn resolve_scene_camera(base_cam: SceneCamera, world: read World, follow_player: Bool) -> SceneCamera {
+    if not follow_player {
+        return base_cam
+    }
+    match Ecs.find_by_key(read world, "player") {
+        err(_) => {
+            return base_cam
+        }
+        ok(pid) => {
+            match Ecs.get_transform(read world, pid) {
+                err(_) => {
+                    return base_cam
+                }
+                ok(tr) => {
+                    let off = Geometry.vec3_sub(base_cam.pos, base_cam.look_at)
+                    let lx = Geometry.canon_f64(tr.pos.x + 1.5)
+                    var ly = Geometry.canon_f64(tr.pos.y + 1.2)
+                    let min_y = base_cam.look_at.y - 2.0
+                    let max_y = base_cam.look_at.y + 6.0
+                    if ly < min_y {
+                        ly = min_y
+                    }
+                    if ly > max_y {
+                        ly = max_y
+                    }
+                    let lz = Geometry.canon_f64(tr.pos.z)
+                    let look = Geometry.vec3(lx, Geometry.canon_f64(ly), lz)
+                    let pos = Geometry.vec3_add(look, off)
+                    return SceneCamera { projection: base_cam.projection, pos: pos, look_at: look, up: base_cam.up, fov_y_deg: base_cam.fov_y_deg, ortho_height: base_cam.ortho_height, near: base_cam.near, far: base_cam.far }
+                }
+            }
+        }
+    }
 }
 
 pub fn scene_light_at(s: read SceneData, idx: Int) -> Result(SceneLight, SceneDiagnostic) {
@@ -434,6 +474,25 @@ pub fn parse_scene_json[r](raw: Slice(r)) -> Result(SceneData, SceneDiagnostic) 
         let seed = try parse_req_int(read doc, root, "rng_seed", "")
         let cam_i = try req_obj_field(read doc, root, "camera", "")
         let camera = try parse_camera(read doc, cam_i)
+        var follow_player = false
+        match Json.obj_get(read doc, cam_i, "follow_player") {
+            ok(fi) => {
+                let fv = try map_err(Json.get_node(read doc, fi), |_| => diag(SceneErrorKind.Oom, "/camera/follow_player", "out of memory"))
+                match fv {
+                    JsonVal.JBool(b) => {
+                        follow_player = b
+                    }
+                    _ => {
+                        return err(diag(SceneErrorKind.Semantic, "/camera/follow_player", "expected boolean"))
+                    }
+                }
+            }
+            err(je) => {
+                if not Eq.eq(read je, read JsonError.NotFound) {
+                    return err(diag(SceneErrorKind.Oom, "/camera/follow_player", "out of memory"))
+                }
+            }
+        }
         let lights_i = try req_obj_field(read doc, root, "lights", "")
         let ents_i = try req_obj_field(read doc, root, "entities", "")
         let raw_copy = try map_err(bytes_from_slice(raw), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
@@ -461,7 +520,7 @@ pub fn parse_scene_json[r](raw: Slice(r)) -> Result(SceneData, SceneDiagnostic) 
                         return err(d)
                     }
                     ok(_) => {
-                        return ok(SceneData { schema_version: sv, name: name, gravity: gravity, rng_seed: seed, camera: camera, lights: lights, entities: entities, raw_json: raw_copy, scene_sha256: sha })
+                        return ok(SceneData { schema_version: sv, name: name, gravity: gravity, rng_seed: seed, camera: camera, follow_player: follow_player, lights: lights, entities: entities, raw_json: raw_copy, scene_sha256: sha })
                     }
                 }
             }
@@ -509,6 +568,7 @@ fn copy_scene_into(dst: inout SceneData, src: read SceneData) -> Result(Unit, Sc
     dst.gravity = src.gravity
     dst.rng_seed = src.rng_seed
     dst.camera = src.camera
+    dst.follow_player = src.follow_player
     dst.raw_json = raw_c
     dst.scene_sha256 = sha_c
     return ok(())

@@ -47,6 +47,49 @@ wire(le) struct SlabTriWire {
     kc: i64
 }
 
+wire(le) struct MeshHashHdrWire {
+    rev: i64,
+    grid_res: i64,
+    gn: i64,
+    vn: i64,
+    tn: i64
+}
+
+wire(le) struct MeshHashGroupWire {
+    vs: i64,
+    vc: i64,
+    ts: i64,
+    tc: i64,
+    ox: i64,
+    oy: i64,
+    oz: i64,
+    rx: i64,
+    ry: i64,
+    rz: i64,
+    rw: i64
+}
+
+wire(le) struct MeshHashVertWire {
+    px: i64,
+    py: i64,
+    pz: i64,
+    nx: i64,
+    ny: i64,
+    nz: i64,
+    cr: i64,
+    cg: i64,
+    cb: i64,
+    pid: i64
+}
+
+wire(le) struct MeshHashTriWire {
+    a: i64,
+    b: i64,
+    c: i64,
+    pid: i64,
+    ru: i64
+}
+
 struct SlabOut {
     err_code: Int,
     data: Bytes
@@ -1747,70 +1790,27 @@ fn extract_one_group_with_nodes(nodes: read List(SdfNode), mdl: read SdfModel, g
     } close list_free(take raw_verts)
 }
 
-fn append_hash_f64(out: inout ByteBuf, x: Float64) -> Result(Unit, MeshError) {
-    try map_err(buf_append_int(inout out, float_to_bits(Geometry.canon_f64(x))), |_| => MeshError.Oom)
-    return map_err(buf_push_byte(inout out, 44), |_| => MeshError.Oom)
-}
-
 fn compute_mesh_sha256(groups: read List(GroupMeshSpan), verts: read List(DisplayVertex), tris: read List(DisplayTri), grid_res: Int) -> Result(Bytes, MeshError) {
-    with var buf = try map_err(buf_new(4096), |_| => MeshError.Oom) {
-        try map_err(buf_append_slice(inout buf, str_slice("MIST_MESH_V1:")), |_| => MeshError.Oom)
-        try map_err(buf_append_int(inout buf, MESHER_REV), |_| => MeshError.Oom)
-        try map_err(buf_push_byte(inout buf, 58), |_| => MeshError.Oom)
-        try map_err(buf_append_int(inout buf, grid_res), |_| => MeshError.Oom)
-        try map_err(buf_push_byte(inout buf, 124), |_| => MeshError.Oom)
-        let gn = list_len(read groups)
+    let gn = list_len(read groups)
+    let vn = list_len(read verts)
+    let tn = list_len(read tris)
+    let cap = 64 +% (gn *% 128) +% (vn *% wire_size(MeshHashVertWire)) +% (tn *% wire_size(MeshHashTriWire))
+    with var buf = try map_err(buf_new(cap), |_| => MeshError.Oom) {
+        try map_err(buf_append_slice(inout buf, str_slice("MIST_MESH_V2:")), |_| => MeshError.Oom)
+        try map_err(wire_append(inout buf, MeshHashHdrWire { rev: MESHER_REV, grid_res: grid_res, gn: gn, vn: vn, tn: tn }), |_| => MeshError.Oom)
         for i in 0 .. gn {
             let g = try map_err(list_get(read groups, i), |_| => MeshError.Oom)
             try map_err(buf_append_bytes(inout buf, read g.name), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 58), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, g.vert_start), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, g.vert_count), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, g.tri_start), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, g.tri_count), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try append_hash_f64(inout buf, g.offset.x)
-            try append_hash_f64(inout buf, g.offset.y)
-            try append_hash_f64(inout buf, g.offset.z)
-            try append_hash_f64(inout buf, g.rot.x)
-            try append_hash_f64(inout buf, g.rot.y)
-            try append_hash_f64(inout buf, g.rot.z)
-            try append_hash_f64(inout buf, g.rot.w)
-            try map_err(buf_push_byte(inout buf, 59), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 0), |_| => MeshError.Oom)
+            try map_err(wire_append(inout buf, MeshHashGroupWire { vs: g.vert_start, vc: g.vert_count, ts: g.tri_start, tc: g.tri_count, ox: float_to_bits(Geometry.canon_f64(g.offset.x)), oy: float_to_bits(Geometry.canon_f64(g.offset.y)), oz: float_to_bits(Geometry.canon_f64(g.offset.z)), rx: float_to_bits(Geometry.canon_f64(g.rot.x)), ry: float_to_bits(Geometry.canon_f64(g.rot.y)), rz: float_to_bits(Geometry.canon_f64(g.rot.z)), rw: float_to_bits(Geometry.canon_f64(g.rot.w)) }), |_| => MeshError.Oom)
         }
-        try map_err(buf_append_slice(inout buf, str_slice("|V:")), |_| => MeshError.Oom)
-        let vn = list_len(read verts)
         for i in 0 .. vn {
             let v = try map_err(list_get(read verts, i), |_| => MeshError.Oom)
-            try append_hash_f64(inout buf, v.pos.x)
-            try append_hash_f64(inout buf, v.pos.y)
-            try append_hash_f64(inout buf, v.pos.z)
-            try append_hash_f64(inout buf, v.normal.x)
-            try append_hash_f64(inout buf, v.normal.y)
-            try append_hash_f64(inout buf, v.normal.z)
-            try append_hash_f64(inout buf, v.color.r)
-            try append_hash_f64(inout buf, v.color.g)
-            try append_hash_f64(inout buf, v.color.b)
-            try map_err(buf_append_int(inout buf, v.part_id), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 59), |_| => MeshError.Oom)
+            try map_err(wire_append(inout buf, MeshHashVertWire { px: float_to_bits(Geometry.canon_f64(v.pos.x)), py: float_to_bits(Geometry.canon_f64(v.pos.y)), pz: float_to_bits(Geometry.canon_f64(v.pos.z)), nx: float_to_bits(Geometry.canon_f64(v.normal.x)), ny: float_to_bits(Geometry.canon_f64(v.normal.y)), nz: float_to_bits(Geometry.canon_f64(v.normal.z)), cr: float_to_bits(Geometry.canon_f64(v.color.r)), cg: float_to_bits(Geometry.canon_f64(v.color.g)), cb: float_to_bits(Geometry.canon_f64(v.color.b)), pid: v.part_id }), |_| => MeshError.Oom)
         }
-        try map_err(buf_append_slice(inout buf, str_slice("|T:")), |_| => MeshError.Oom)
-        let tn = list_len(read tris)
         for i in 0 .. tn {
             let t = try map_err(list_get(read tris, i), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, t.a), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, t.b), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, t.c), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, t.part_id), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
-            try map_err(buf_append_int(inout buf, t.seam_runner_up), |_| => MeshError.Oom)
-            try map_err(buf_push_byte(inout buf, 59), |_| => MeshError.Oom)
+            try map_err(wire_append(inout buf, MeshHashTriWire { a: t.a, b: t.b, c: t.c, pid: t.part_id, ru: t.seam_runner_up }), |_| => MeshError.Oom)
         }
         let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => MeshError.Oom)
         return map_err(Crypto.sha256_hex(sl), |_| => MeshError.Oom)

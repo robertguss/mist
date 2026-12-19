@@ -18,6 +18,7 @@
     pinCountBadge: document.getElementById("pin-count-badge"),
     pinBanner: document.getElementById("pin-mode-banner"),
     btnCancelPinMode: document.getElementById("btn-cancel-pin-mode"),
+    gameHudPill: document.getElementById("game-hud-pill"),
     btnPlayPause: document.getElementById("btn-play-pause"),
     btnStep: document.getElementById("btn-step"),
     btnReset: document.getElementById("btn-reset"),
@@ -57,6 +58,8 @@
     seq: 0,
     maxRecordedTick: 0,
     digest: "00000000",
+    hud: "",
+    lastHudFetchMs: 0,
     manifestRev: 0,
     pins: [],
     lastPacket: null,
@@ -76,6 +79,7 @@
     meshesLoaded: 0,
     instancesDrawn: 0,
     pinCount: 0,
+    hud: "",
     lastError: "",
   };
 
@@ -83,6 +87,7 @@
     window.__MIST_DEBUG__.connected = state.connected;
     window.__MIST_DEBUG__.tick = state.tick;
     window.__MIST_DEBUG__.seq = state.seq;
+    window.__MIST_DEBUG__.hud = state.hud;
     window.__MIST_DEBUG__.meshesLoaded = state.renderer ? state.renderer.meshes.size : 0;
     window.__MIST_DEBUG__.framesRendered = state.renderer ? state.renderer.framesRendered : 0;
     window.__MIST_DEBUG__.instancesDrawn = state.renderer ? state.renderer.lastInstancesDrawn : 0;
@@ -164,11 +169,47 @@
     state.readOnly = Boolean(st.read_only);
     state.maxRecordedTick = st.max_recorded_tick || 0;
     state.digest = st.tick_digest_64 || "";
+    applyHudText(st.hud || "");
     dom.sceneName.textContent = st.scene_name || "Mist Scene";
     updatePlaybackUi();
     await loadMeshes(st.meshes || []);
     await refreshPins();
     return true;
+  }
+
+  function applyHudText(txt) {
+    state.hud = txt || "";
+    if (!dom.gameHudPill) {
+      return;
+    }
+    if (!state.hud) {
+      dom.gameHudPill.classList.add("hidden");
+      dom.gameHudPill.textContent = "";
+      dom.gameHudPill.classList.remove("hud-win", "hud-fail");
+      return;
+    }
+    dom.gameHudPill.textContent = state.hud;
+    dom.gameHudPill.classList.remove("hidden");
+    dom.gameHudPill.classList.toggle("hud-win", state.hud.indexOf("Victory") === 0);
+    dom.gameHudPill.classList.toggle("hud-fail", state.hud.indexOf("Fell") === 0);
+  }
+
+  async function pollHudState() {
+    try {
+      const stRes = await apiFetch("/api/state");
+      if (!stRes.ok) {
+        return;
+      }
+      const st = await stRes.json();
+      if (st && typeof st.hud === "string") {
+        applyHudText(st.hud);
+      }
+      if (st && typeof st.tick_digest_64 === "string" && st.tick_digest_64) {
+        state.digest = st.tick_digest_64;
+      }
+      syncDebug();
+    } catch (_err) {
+    }
   }
 
   async function loadMeshes(meshList) {
@@ -412,6 +453,11 @@
       }
       renderPinOverlayMarkers();
       updatePlaybackUi();
+      const nowMs = Date.now();
+      if (nowMs - state.lastHudFetchMs >= 300) {
+        state.lastHudFetchMs = nowMs;
+        pollHudState();
+      }
       syncDebug();
     });
 
@@ -438,6 +484,7 @@
     state.maxRecordedTick = data.max_recorded_tick || state.maxRecordedTick;
     state.digest = data.tick_digest_64 || state.digest;
     updatePlaybackUi();
+    pollHudState();
   }
 
   function setPinMode(on) {
