@@ -1,0 +1,716 @@
+module RenderCpu
+
+import Geometry
+import Ecs
+import Sdf
+import Mesher
+import Scene
+import RenderPacket
+import Png
+import std.Crypto
+import std.Math
+
+pub const TILE_SIZE: Int = 64
+pub const SHEET_DEFAULT_SIZE: Int = 768
+pub const SHEET_MAX_SIZE: Int = 1024
+pub const SHOT_DEFAULT_W: Int = 640
+pub const SHOT_DEFAULT_H: Int = 360
+pub const SHOT_MAX_W: Int = 1280
+pub const SHOT_MAX_H: Int = 720
+pub const MAX_SCREEN_TRIS: Int = 524288
+
+derive(Eq)
+pub enum RenderError {
+    Oom,
+    InvalidViewport,
+    InvalidPacket,
+    PngFailed,
+    EmptyScene
+}
+
+pub value struct AtlasGroupSpan {
+    model_id: Int,
+    group_id: Int,
+    vert_start: Int,
+    vert_count: Int,
+    tri_start: Int,
+    tri_count: Int
+}
+
+pub linear struct MeshAtlas {
+    spans: List(AtlasGroupSpan),
+    verts: List(DisplayVertex),
+    tris: List(DisplayTri)
+}
+
+pub struct RenderImageOut {
+    width: Int,
+    height: Int,
+    tris_drawn: Int,
+    png_bytes: Bytes,
+    png_sha256: Bytes
+}
+
+value struct ClipVert {
+    cx: Float64,
+    cy: Float64,
+    cz: Float64,
+    cw: Float64,
+    r: Float64,
+    g: Float64,
+    b: Float64
+}
+
+value struct ScreenTri {
+    x0: Float64,
+    y0: Float64,
+    z0: Float64,
+    x1: Float64,
+    y1: Float64,
+    z1: Float64,
+    x2: Float64,
+    y2: Float64,
+    z2: Float64,
+    r0: Float64,
+    g0: Float64,
+    b0: Float64,
+    r1: Float64,
+    g1: Float64,
+    b1: Float64,
+    r2: Float64,
+    g2: Float64,
+    b2: Float64,
+    inv_area: Float64,
+    min_x: Int,
+    max_x: Int,
+    min_y: Int,
+    max_y: Int
+}
+
+pub fn new_atlas() -> Result(MeshAtlas, RenderError) {
+    var spans = try map_err(list_new(AtlasGroupSpan, 16), |_| => RenderError.Oom)
+    match list_new(DisplayVertex, 1024) {
+        err(_) => {
+            list_free(take spans)
+            return err(RenderError.Oom)
+        }
+        ok(vs0) => {
+            var verts = vs0
+            match list_new(DisplayTri, 1024) {
+                err(_) => {
+                    list_free(take verts)
+                    list_free(take spans)
+                    return err(RenderError.Oom)
+                }
+                ok(tris) => {
+                    return ok(MeshAtlas { spans: spans, verts: verts, tris: tris })
+                }
+            }
+        }
+    }
+}
+
+pub fn free_atlas(a: take MeshAtlas) -> Unit {
+    let MeshAtlas { spans: sp, verts: vs, tris: ts } = a
+    list_free(take ts)
+    list_free(take vs)
+    list_free(take sp)
+}
+
+pub fn atlas_append_model(atlas: inout MeshAtlas, model_id: Int, model: read ExtractedModel) -> Result(Unit, RenderError) {
+    let vert_base = list_len(read atlas.verts)
+    let tri_base = list_len(read atlas.tris)
+    let vn = Mesher.extracted_vert_count(read model)
+    let tn = Mesher.extracted_tri_count(read model)
+    let gn = Mesher.extracted_group_count(read model)
+    for vi in 0 .. vn {
+        let dv = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => RenderError.InvalidPacket)
+        _ = try map_err(list_push(inout atlas.verts, dv), |_| => RenderError.Oom)
+    }
+    for ti in 0 .. tn {
+        let dt = try map_err(Mesher.extracted_tri_at(read model, ti), |_| => RenderError.InvalidPacket)
+        let na = dt.a +% vert_base
+        let nb = dt.b +% vert_base
+        let nc = dt.c +% vert_base
+        if na < 0 or na > 4294967295 or nb < 0 or nb > 4294967295 or nc < 0 or nc > 4294967295 {
+            return err(RenderError.InvalidPacket)
+        }
+        _ = try map_err(list_push(inout atlas.tris, DisplayTri { a: na, b: nb, c: nc, part_id: dt.part_id, seam_runner_up: dt.seam_runner_up }), |_| => RenderError.Oom)
+    }
+    for gi in 0 .. gn {
+        let g = try map_err(Mesher.extracted_group_at(read model, gi), |_| => RenderError.InvalidPacket)
+        _ = try map_err(list_push(inout atlas.spans, AtlasGroupSpan { model_id: model_id, group_id: g.group_id, vert_start: g.vert_start +% vert_base, vert_count: g.vert_count, tri_start: g.tri_start +% tri_base, tri_count: g.tri_count }), |_| => RenderError.Oom)
+    }
+    return ok(())
+}
+
+fn find_atlas_span(atlas: read MeshAtlas, model_id: Int, group_id: Int) -> Int {
+    let n = list_len(read atlas.spans)
+    for i in 0 .. n {
+        let sp = unwrap_or(list_get(read atlas.spans, i), AtlasGroupSpan { model_id: -1, group_id: -1, vert_start: 0, vert_count: 0, tri_start: 0, tri_count: 0 })
+        if sp.model_id == model_id and sp.group_id == group_id {
+            return i
+        }
+    }
+    return -1
+}
+
+fn pack_rgb_f64(r: Float64, g: Float64, b: Float64) -> Int {
+    let ir = unwrap_or(float_to_int(Math.clamp(r, 0.0, 1.0) * 255.0 + 0.5), 0) & 255
+    let ig = unwrap_or(float_to_int(Math.clamp(g, 0.0, 1.0) * 255.0 + 0.5), 0) & 255
+    let ib = unwrap_or(float_to_int(Math.clamp(b, 0.0, 1.0) * 255.0 + 0.5), 0) & 255
+    return (ir << 16) | (ig << 8) | ib
+}
+
+fn shade_vertex(wpos: Vec3, wnorm: Vec3, col: Color, cam_pos: Vec3, sun_dir: Vec3, sun_r: Float64, sun_g: Float64, sun_b: Float64, sun_int: Float64, fog_start: Float64, fog_end: Float64) -> Vec3 {
+    let hemi_t = Math.clamp(0.5 * wnorm.y + 0.5, 0.0, 1.0)
+    let amb_r = Math.lerp(0.42, 0.86, hemi_t) * 0.45
+    let amb_g = Math.lerp(0.39, 0.91, hemi_t) * 0.45
+    let amb_b = Math.lerp(0.36, 0.98, hemi_t) * 0.45
+    let ndotl = float_max(0.0, Geometry.vec3_dot(wnorm, sun_dir))
+    let dif = ndotl * sun_int * 0.80
+    var lr = col.r * (amb_r + sun_r * dif)
+    var lg = col.g * (amb_g + sun_g * dif)
+    var lb = col.b * (amb_b + sun_b * dif)
+    if fog_end > fog_start {
+        let dist = Geometry.vec3_len(Geometry.vec3_sub(wpos, cam_pos))
+        let fog_t = Math.clamp((dist - fog_start) / (fog_end - fog_start), 0.0, 0.65)
+        lr = Math.lerp(lr, 0.88, fog_t)
+        lg = Math.lerp(lg, 0.92, fog_t)
+        lb = Math.lerp(lb, 0.96, fog_t)
+    }
+    return Geometry.vec3(Math.clamp(lr, 0.0, 1.0), Math.clamp(lg, 0.0, 1.0), Math.clamp(lb, 0.0, 1.0))
+}
+
+fn clip_vert_lerp(a: ClipVert, b: ClipVert, t: Float64) -> ClipVert {
+    return ClipVert { cx: Math.lerp(a.cx, b.cx, t), cy: Math.lerp(a.cy, b.cy, t), cz: Math.lerp(a.cz, b.cz, t), cw: Math.lerp(a.cw, b.cw, t), r: Math.lerp(a.r, b.r, t), g: Math.lerp(a.g, b.g, t), b: Math.lerp(a.b, b.b, t) }
+}
+
+fn push_projected_tri(v0: ClipVert, v1: ClipVert, v2: ClipVert, w: Int, h: Int, wf: Float64, hf: Float64, out_tris: inout List(ScreenTri)) -> Result(Unit, RenderError) {
+    if v0.cw <= 1.0e-6 or v1.cw <= 1.0e-6 or v2.cw <= 1.0e-6 {
+        return ok(())
+    }
+    if list_len(read out_tris) >= MAX_SCREEN_TRIS {
+        return ok(())
+    }
+    let iw0 = 1.0 / v0.cw
+    let iw1 = 1.0 / v1.cw
+    let iw2 = 1.0 / v2.cw
+    let x0 = (v0.cx * iw0 * 0.5 + 0.5) * wf
+    let y0 = (0.5 - v0.cy * iw0 * 0.5) * hf
+    let z0 = v0.cz * iw0
+    let x1 = (v1.cx * iw1 * 0.5 + 0.5) * wf
+    let y1 = (0.5 - v1.cy * iw1 * 0.5) * hf
+    let z1 = v1.cz * iw1
+    let x2 = (v2.cx * iw2 * 0.5 + 0.5) * wf
+    let y2 = (0.5 - v2.cy * iw2 * 0.5) * hf
+    let z2 = v2.cz * iw2
+    let area2 = (x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)
+    if area2 <= 1.0e-9 {
+        return ok(())
+    }
+    let fmin_x = float_min(x0, float_min(x1, x2))
+    let fmax_x = float_max(x0, float_max(x1, x2))
+    let fmin_y = float_min(y0, float_min(y1, y2))
+    let fmax_y = float_max(y0, float_max(y1, y2))
+    if fmax_x < 0.0 or fmin_x >= wf or fmax_y < 0.0 or fmin_y >= hf {
+        return ok(())
+    }
+    var ix0 = unwrap_or(float_to_int(float_floor(fmin_x)), 0)
+    var ix1 = unwrap_or(float_to_int(float_floor(fmax_x)), w -% 1)
+    var iy0 = unwrap_or(float_to_int(float_floor(fmin_y)), 0)
+    var iy1 = unwrap_or(float_to_int(float_floor(fmax_y)), h -% 1)
+    if ix0 < 0 {
+        ix0 = 0
+    }
+    if iy0 < 0 {
+        iy0 = 0
+    }
+    if ix1 >= w {
+        ix1 = w -% 1
+    }
+    if iy1 >= h {
+        iy1 = h -% 1
+    }
+    if ix0 > ix1 or iy0 > iy1 {
+        return ok(())
+    }
+    _ = try map_err(list_push(inout out_tris, ScreenTri { x0: x0, y0: y0, z0: z0, x1: x1, y1: y1, z1: z1, x2: x2, y2: y2, z2: z2, r0: v0.r, g0: v0.g, b0: v0.b, r1: v1.r, g1: v1.g, b1: v1.b, r2: v2.r, g2: v2.g, b2: v2.b, inv_area: 1.0 / area2, min_x: ix0, max_x: ix1, min_y: iy0, max_y: iy1 }), |_| => RenderError.Oom)
+    return ok(())
+}
+
+fn clip_and_project_tri(v0: ClipVert, v1: ClipVert, v2: ClipVert, w: Int, h: Int, wf: Float64, hf: Float64, out_tris: inout List(ScreenTri)) -> Result(Unit, RenderError) {
+    let d0 = v0.cz + v0.cw
+    let d1 = v1.cz + v1.cw
+    let d2 = v2.cz + v2.cw
+    let in0 = d0 >= 0.0
+    let in1 = d1 >= 0.0
+    let in2 = d2 >= 0.0
+    if in0 and in1 and in2 {
+        return push_projected_tri(v0, v1, v2, w, h, wf, hf, inout out_tris)
+    }
+    if not in0 and not in1 and not in2 {
+        return ok(())
+    }
+    if in0 and not in1 and not in2 {
+        let t01 = d0 / (d0 - d1)
+        let t02 = d0 / (d0 - d2)
+        return push_projected_tri(v0, clip_vert_lerp(v0, v1, t01), clip_vert_lerp(v0, v2, t02), w, h, wf, hf, inout out_tris)
+    }
+    if in1 and not in0 and not in2 {
+        let t12 = d1 / (d1 - d2)
+        let t10 = d1 / (d1 - d0)
+        return push_projected_tri(v1, clip_vert_lerp(v1, v2, t12), clip_vert_lerp(v1, v0, t10), w, h, wf, hf, inout out_tris)
+    }
+    if in2 and not in0 and not in1 {
+        let t20 = d2 / (d2 - d0)
+        let t21 = d2 / (d2 - d1)
+        return push_projected_tri(v2, clip_vert_lerp(v2, v0, t20), clip_vert_lerp(v2, v1, t21), w, h, wf, hf, inout out_tris)
+    }
+    if in0 and in1 and not in2 {
+        let t02 = d0 / (d0 - d2)
+        let t12 = d1 / (d1 - d2)
+        let v02 = clip_vert_lerp(v0, v2, t02)
+        let v12 = clip_vert_lerp(v1, v2, t12)
+        try push_projected_tri(v0, v1, v12, w, h, wf, hf, inout out_tris)
+        return push_projected_tri(v0, v12, v02, w, h, wf, hf, inout out_tris)
+    }
+    if in1 and in2 and not in0 {
+        let t10 = d1 / (d1 - d0)
+        let t20 = d2 / (d2 - d0)
+        let v10 = clip_vert_lerp(v1, v0, t10)
+        let v20 = clip_vert_lerp(v2, v0, t20)
+        try push_projected_tri(v1, v2, v20, w, h, wf, hf, inout out_tris)
+        return push_projected_tri(v1, v20, v10, w, h, wf, hf, inout out_tris)
+    }
+    let t21 = d2 / (d2 - d1)
+    let t01 = d0 / (d0 - d1)
+    let v21 = clip_vert_lerp(v2, v1, t21)
+    let v01 = clip_vert_lerp(v0, v1, t01)
+    try push_projected_tri(v2, v0, v01, w, h, wf, hf, inout out_tris)
+    return push_projected_tri(v2, v01, v21, w, h, wf, hf, inout out_tris)
+}
+
+fn transform_to_clip(mvp: read Mat4, p: Vec3, lit: Vec3) -> ClipVert {
+    let cx = mvp.m00 * p.x + mvp.m10 * p.y + mvp.m20 * p.z + mvp.m30
+    let cy = mvp.m01 * p.x + mvp.m11 * p.y + mvp.m21 * p.z + mvp.m31
+    let cz = mvp.m02 * p.x + mvp.m12 * p.y + mvp.m22 * p.z + mvp.m32
+    let cw = mvp.m03 * p.x + mvp.m13 * p.y + mvp.m23 * p.z + mvp.m33
+    return ClipVert { cx: cx, cy: cy, cz: cz, cw: cw, r: lit.x, g: lit.y, b: lit.z }
+}
+
+fn bg_row_rgb(y: Int, h: Int, is_studio: Bool) -> Int {
+    if is_studio {
+        return pack_rgb_f64(0.94, 0.95, 0.96)
+    }
+    let t = Math.clamp(int_to_float(y) / int_to_float(h), 0.0, 1.0)
+    return pack_rgb_f64(Math.lerp(0.89, 0.80, t), Math.lerp(0.92, 0.85, t), Math.lerp(0.97, 0.91, t))
+}
+
+pub fn rasterize_packet_to_scanlines(packet: read Bytes, atlas: read MeshAtlas, is_studio: Bool, out_scanlines: inout ByteBuf) -> Result(Int, RenderError) {
+    let hdr = try map_err(RenderPacket.validate_packet(read packet), |_| => RenderError.InvalidPacket)
+    let cam = try map_err(RenderPacket.decode_camera(read packet, read hdr), |_| => RenderError.InvalidPacket)
+    let w = cam.viewport_w
+    let h = cam.viewport_h
+    if w < 1 or w > MAX_PNG_WIDTH or h < 1 or h > MAX_PNG_HEIGHT or w *% h > MAX_PNG_PIXELS {
+        return err(RenderError.InvalidViewport)
+    }
+    let view = RenderPacket.camera_view_mat(read cam)
+    let proj = RenderPacket.camera_proj_mat(read cam)
+    let vp = Geometry.mat4_mul(read proj, read view)
+    let cam_pos = Geometry.vec3(cam.pos_x, cam.pos_y, cam.pos_z)
+    var sun_dir = Geometry.safe_norm3(Geometry.vec3(0.45, 0.85, -0.55), Geometry.vec3(0.0, 1.0, 0.0))
+    var sun_r = 1.0
+    var sun_g = 0.97
+    var sun_b = 0.92
+    var sun_int = 1.0
+    if hdr.light_count > 0 {
+        let lw = try map_err(RenderPacket.decode_light_at(read packet, read hdr, 0), |_| => RenderError.InvalidPacket)
+        sun_dir = Geometry.safe_norm3(Geometry.vec3(-lw.dir_x, -lw.dir_y, -lw.dir_z), Geometry.vec3(0.0, 1.0, 0.0))
+        sun_r = lw.r
+        sun_g = lw.g
+        sun_b = lw.b
+        sun_int = lw.intensity
+    }
+    var fog_start = 18.0
+    var fog_end = 90.0
+    if is_studio or cam.projection == PROJ_ORTHOGRAPHIC {
+        fog_start = 0.0
+        fog_end = 0.0
+    }
+    let wf = int_to_float(w)
+    let hf = int_to_float(h)
+    with var screen_tris = try map_err(list_new(ScreenTri, 2048), |_| => RenderError.Oom) {
+        for ii in 0 .. hdr.instance_count {
+            let iw = try map_err(RenderPacket.decode_instance_at(read packet, read hdr, ii), |_| => RenderError.InvalidPacket)
+            let sp_idx = find_atlas_span(read atlas, iw.model_id, iw.part_group_id)
+            if sp_idx >= 0 {
+                let sp = try map_err(list_get(read atlas.spans, sp_idx), |_| => RenderError.InvalidPacket)
+                let wm = RenderPacket.instance_world_mat(read iw)
+                let mvp = Geometry.mat4_mul(read vp, read wm)
+                let tend = sp.tri_start +% sp.tri_count
+                for ti in sp.tri_start .. tend {
+                    let tr = try map_err(list_get(read atlas.tris, ti), |_| => RenderError.InvalidPacket)
+                    let va = try map_err(list_get(read atlas.verts, tr.a), |_| => RenderError.InvalidPacket)
+                    let vb = try map_err(list_get(read atlas.verts, tr.b), |_| => RenderError.InvalidPacket)
+                    let vc = try map_err(list_get(read atlas.verts, tr.c), |_| => RenderError.InvalidPacket)
+                    let wpa = Geometry.mat4_transform_point(read wm, va.pos)
+                    let wpb = Geometry.mat4_transform_point(read wm, vb.pos)
+                    let wpc = Geometry.mat4_transform_point(read wm, vc.pos)
+                    let wna = Geometry.safe_norm3(Geometry.mat4_transform_vec(read wm, va.normal), Geometry.vec3(0.0, 1.0, 0.0))
+                    let wnb = Geometry.safe_norm3(Geometry.mat4_transform_vec(read wm, vb.normal), Geometry.vec3(0.0, 1.0, 0.0))
+                    let wnc = Geometry.safe_norm3(Geometry.mat4_transform_vec(read wm, vc.normal), Geometry.vec3(0.0, 1.0, 0.0))
+                    let la = shade_vertex(wpa, wna, va.color, cam_pos, sun_dir, sun_r, sun_g, sun_b, sun_int, fog_start, fog_end)
+                    let lb = shade_vertex(wpb, wnb, vb.color, cam_pos, sun_dir, sun_r, sun_g, sun_b, sun_int, fog_start, fog_end)
+                    let lc = shade_vertex(wpc, wnc, vc.color, cam_pos, sun_dir, sun_r, sun_g, sun_b, sun_int, fog_start, fog_end)
+                    let ca = transform_to_clip(read mvp, va.pos, la)
+                    let cb = transform_to_clip(read mvp, vb.pos, lb)
+                    let cc = transform_to_clip(read mvp, vc.pos, lc)
+                    try clip_and_project_tri(ca, cb, cc, w, h, wf, hf, inout screen_tris)
+                }
+            }
+        }
+        let st_count = list_len(read screen_tris)
+        let ntx = (w +% TILE_SIZE -% 1) >> 6
+        let nty = (h +% TILE_SIZE -% 1) >> 6
+        let ntiles = ntx *% nty
+        with var t_counts = try map_err(list_new(Int, ntiles), |_| => RenderError.Oom) {
+            with var t_head = try map_err(list_new(Int, ntiles +% 1), |_| => RenderError.Oom) {
+                with var t_cur = try map_err(list_new(Int, ntiles), |_| => RenderError.Oom) {
+                    for i in 0 .. ntiles {
+                        _ = try map_err(list_push(inout t_counts, 0), |_| => RenderError.Oom)
+                    }
+                    var total_refs = 0
+                    for si in 0 .. st_count {
+                        let tr = try map_err(list_get(read screen_tris, si), |_| => RenderError.Oom)
+                        let tx0 = tr.min_x >> 6
+                        let tx1 = tr.max_x >> 6
+                        let ty0 = tr.min_y >> 6
+                        let ty1 = tr.max_y >> 6
+                        for ty in ty0 .. (ty1 +% 1) {
+                            for tx in tx0 .. (tx1 +% 1) {
+                                let tid = ty *% ntx +% tx
+                                let old = unwrap_or(list_get(read t_counts, tid), 0)
+                                _ = list_set(inout t_counts, tid, old +% 1)
+                                total_refs = total_refs +% 1
+                            }
+                        }
+                    }
+                    var sum = 0
+                    for i in 0 .. ntiles {
+                        _ = try map_err(list_push(inout t_head, sum), |_| => RenderError.Oom)
+                        _ = try map_err(list_push(inout t_cur, sum), |_| => RenderError.Oom)
+                        sum = sum +% unwrap_or(list_get(read t_counts, i), 0)
+                    }
+                    _ = try map_err(list_push(inout t_head, sum), |_| => RenderError.Oom)
+                    with var tile_tris = try map_err(list_new(Int, total_refs +% 1), |_| => RenderError.Oom) {
+                        for i in 0 .. total_refs {
+                            _ = try map_err(list_push(inout tile_tris, 0), |_| => RenderError.Oom)
+                        }
+                        for si in 0 .. st_count {
+                            let tr = try map_err(list_get(read screen_tris, si), |_| => RenderError.Oom)
+                            let tx0 = tr.min_x >> 6
+                            let tx1 = tr.max_x >> 6
+                            let ty0 = tr.min_y >> 6
+                            let ty1 = tr.max_y >> 6
+                            for ty in ty0 .. (ty1 +% 1) {
+                                for tx in tx0 .. (tx1 +% 1) {
+                                    let tid = ty *% ntx +% tx
+                                    let pos = unwrap_or(list_get(read t_cur, tid), 0)
+                                    _ = list_set(inout tile_tris, pos, si)
+                                    _ = list_set(inout t_cur, tid, pos +% 1)
+                                }
+                            }
+                        }
+                        let strip_len = w *% TILE_SIZE
+                        with var strip_rgb = try map_err(list_new(Int, strip_len), |_| => RenderError.Oom) {
+                            with var tile_z = try map_err(list_new(Float64, TILE_SIZE *% TILE_SIZE), |_| => RenderError.Oom) {
+                                for i in 0 .. strip_len {
+                                    _ = try map_err(list_push(inout strip_rgb, 0), |_| => RenderError.Oom)
+                                }
+                                for i in 0 .. (TILE_SIZE *% TILE_SIZE) {
+                                    _ = try map_err(list_push(inout tile_z, 2.0), |_| => RenderError.Oom)
+                                }
+                                for ty in 0 .. nty {
+                                    let y_base = ty *% TILE_SIZE
+                                    var y_end = y_base +% TILE_SIZE
+                                    if y_end > h {
+                                        y_end = h
+                                    }
+                                    let rows_in_strip = y_end -% y_base
+                                    for ly in 0 .. rows_in_strip {
+                                        let bg = bg_row_rgb(y_base +% ly, h, is_studio)
+                                        let row_off = ly *% w
+                                        for x in 0 .. w {
+                                            _ = list_set(inout strip_rgb, row_off +% x, bg)
+                                        }
+                                    }
+                                    for tx in 0 .. ntx {
+                                        let tid = ty *% ntx +% tx
+                                        let b_start = unwrap_or(list_get(read t_head, tid), 0)
+                                        let b_end = unwrap_or(list_get(read t_head, tid +% 1), b_start)
+                                        if b_end > b_start {
+                                            let x_base = tx *% TILE_SIZE
+                                            var x_end = x_base +% TILE_SIZE
+                                            if x_end > w {
+                                                x_end = w
+                                            }
+                                            let tw = x_end -% x_base
+                                            for ly in 0 .. rows_in_strip {
+                                                let zrow = ly *% TILE_SIZE
+                                                for lx in 0 .. tw {
+                                                    _ = list_set(inout tile_z, zrow +% lx, 2.0)
+                                                }
+                                            }
+                                            for bi in b_start .. b_end {
+                                                let si = unwrap_or(list_get(read tile_tris, bi), 0)
+                                                let tr = try map_err(list_get(read screen_tris, si), |_| => RenderError.Oom)
+                                                var rx0 = tr.min_x
+                                                if rx0 < x_base {
+                                                    rx0 = x_base
+                                                }
+                                                var rx1 = tr.max_x
+                                                if rx1 >= x_end {
+                                                    rx1 = x_end -% 1
+                                                }
+                                                var ry0 = tr.min_y
+                                                if ry0 < y_base {
+                                                    ry0 = y_base
+                                                }
+                                                var ry1 = tr.max_y
+                                                if ry1 >= y_end {
+                                                    ry1 = y_end -% 1
+                                                }
+                                                let e0_dx = tr.y2 - tr.y1
+                                                let e0_dy = tr.x1 - tr.x2
+                                                let e1_dx = tr.y0 - tr.y2
+                                                let e1_dy = tr.x2 - tr.x0
+                                                let e2_dx = tr.y1 - tr.y0
+                                                let e2_dy = tr.x0 - tr.x1
+                                                let px0 = int_to_float(rx0) + 0.5
+                                                let py0 = int_to_float(ry0) + 0.5
+                                                var e0_row = (px0 - tr.x1) * (tr.y2 - tr.y1) - (py0 - tr.y1) * (tr.x2 - tr.x1)
+                                                var e1_row = (px0 - tr.x2) * (tr.y0 - tr.y2) - (py0 - tr.y2) * (tr.x0 - tr.x2)
+                                                var e2_row = (px0 - tr.x0) * (tr.y1 - tr.y0) - (py0 - tr.y0) * (tr.x1 - tr.x0)
+                                                for py in ry0 .. (ry1 +% 1) {
+                                                    var e0 = e0_row
+                                                    var e1 = e1_row
+                                                    var e2 = e2_row
+                                                    let ly = py -% y_base
+                                                    let zrow = ly *% TILE_SIZE
+                                                    let srow = ly *% w
+                                                    for px in rx0 .. (rx1 +% 1) {
+                                                        if e0 >= 0.0 and e1 >= 0.0 and e2 >= 0.0 {
+                                                            let w0 = e0 * tr.inv_area
+                                                            let w1 = e1 * tr.inv_area
+                                                            let w2 = e2 * tr.inv_area
+                                                            let pz = w0 * tr.z0 + w1 * tr.z1 + w2 * tr.z2
+                                                            let zidx = zrow +% (px -% x_base)
+                                                            if pz >= -1.0 and pz <= 1.0 and pz < unwrap_or(list_get(read tile_z, zidx), 2.0) {
+                                                                _ = list_set(inout tile_z, zidx, pz)
+                                                                let cr = w0 * tr.r0 + w1 * tr.r1 + w2 * tr.r2
+                                                                let cg = w0 * tr.g0 + w1 * tr.g1 + w2 * tr.g2
+                                                                let cb = w0 * tr.b0 + w1 * tr.b1 + w2 * tr.b2
+                                                                _ = list_set(inout strip_rgb, srow +% px, pack_rgb_f64(cr, cg, cb))
+                                                            }
+                                                        }
+                                                        e0 = e0 + e0_dx
+                                                        e1 = e1 + e1_dx
+                                                        e2 = e2 + e2_dx
+                                                    }
+                                                    e0_row = e0_row + e0_dy
+                                                    e1_row = e1_row + e1_dy
+                                                    e2_row = e2_row + e2_dy
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for ly in 0 .. rows_in_strip {
+                                        try map_err(buf_push_byte(inout out_scanlines, 0), |_| => RenderError.Oom)
+                                        let row_off = ly *% w
+                                        for x in 0 .. w {
+                                            let rgb = unwrap_or(list_get(read strip_rgb, row_off +% x), 0)
+                                            try map_err(buf_push_byte(inout out_scanlines, (rgb >> 16) & 255), |_| => RenderError.Oom)
+                                            try map_err(buf_push_byte(inout out_scanlines, (rgb >> 8) & 255), |_| => RenderError.Oom)
+                                            try map_err(buf_push_byte(inout out_scanlines, rgb & 255), |_| => RenderError.Oom)
+                                        }
+                                    }
+                                }
+                                return ok(st_count)
+                            } close list_free(take tile_z)
+                        } close list_free(take strip_rgb)
+                    } close list_free(take tile_tris)
+                } close list_free(take t_cur)
+            } close list_free(take t_head)
+        } close list_free(take t_counts)
+    } close list_free(take screen_tris)
+}
+
+fn build_model_rest_packet(model: read ExtractedModel, model_id: Int, cam: SceneCamera, w: Int, h: Int) -> Result(Bytes, RenderError) {
+    let gn = Mesher.extracted_group_count(read model)
+    with var insts = try map_err(list_new(PacketInstanceInput, gn +% 1), |_| => RenderError.Oom) {
+        for gi in 0 .. gn {
+            let g = try map_err(Mesher.extracted_group_at(read model, gi), |_| => RenderError.InvalidPacket)
+            let wm = Geometry.mat4_from_trs(g.offset, g.rot, Geometry.vec3_one())
+            _ = try map_err(list_push(inout insts, PacketInstanceInput { entity_id: EntityId { slot: 1, gen: 1 }, model_id: model_id, part_group_id: g.group_id, flags: 0, mesh_hash_lo: 0, mesh_hash_hi: 0, world_mat: wm }), |_| => RenderError.Oom)
+        }
+        with var lights = try map_err(list_new(SceneLight, 1), |_| => RenderError.Oom) {
+            _ = try map_err(list_push(inout lights, SceneLight { kind: 0, dir: Geometry.vec3(-0.45, -0.85, 0.55), color: Geometry.color_rgb(1.0, 0.97, 0.92), intensity: 1.0 }), |_| => RenderError.Oom)
+            with var pins = try map_err(list_new(PacketPinInput, 1), |_| => RenderError.Oom) {
+                return map_err(RenderPacket.encode_packet(0, 0, 1, cam, w, h, read insts, read lights, read pins), |_| => RenderError.InvalidPacket)
+            } close list_free(take pins)
+        } close list_free(take lights)
+    } close list_free(take insts)
+}
+
+fn append_quad_pair_rows(dst: inout ByteBuf, left_q: read ByteBuf, right_q: read ByteBuf, quad: Int, draw_bottom_bar: Bool) -> Result(Unit, RenderError) {
+    let q_row_stride = 1 +% (quad *% 3)
+    let q_px_bytes = quad *% 3
+    for y in 0 .. quad {
+        let is_bar = draw_bottom_bar and y == quad -% 1
+        try map_err(buf_push_byte(inout dst, 0), |_| => RenderError.Oom)
+        if is_bar {
+            for x in 0 .. (quad *% 2) {
+                try map_err(buf_push_byte(inout dst, 198), |_| => RenderError.Oom)
+                try map_err(buf_push_byte(inout dst, 204), |_| => RenderError.Oom)
+                try map_err(buf_push_byte(inout dst, 212), |_| => RenderError.Oom)
+            }
+        } else {
+            let loff = y *% q_row_stride +% 1
+            let lsl = try map_err(buf_slice(read left_q, loff, q_px_bytes -% 3), |_| => RenderError.InvalidViewport)
+            try map_err(buf_append_slice(inout dst, lsl), |_| => RenderError.Oom)
+            try map_err(buf_push_byte(inout dst, 198), |_| => RenderError.Oom)
+            try map_err(buf_push_byte(inout dst, 204), |_| => RenderError.Oom)
+            try map_err(buf_push_byte(inout dst, 212), |_| => RenderError.Oom)
+            try map_err(buf_push_byte(inout dst, 198), |_| => RenderError.Oom)
+            try map_err(buf_push_byte(inout dst, 204), |_| => RenderError.Oom)
+            try map_err(buf_push_byte(inout dst, 212), |_| => RenderError.Oom)
+            let rsl = try map_err(buf_slice(read right_q, loff +% 3, q_px_bytes -% 3), |_| => RenderError.InvalidViewport)
+            try map_err(buf_append_slice(inout dst, rsl), |_| => RenderError.Oom)
+        }
+    }
+    return ok(())
+}
+
+pub fn render_model_sheet_png(model: read ExtractedModel, model_id: Int, size: Int) -> Result(RenderImageOut, RenderError) {
+    if size < 64 or size > SHEET_MAX_SIZE or (size & 1) != 0 {
+        return err(RenderError.InvalidViewport)
+    }
+    let quad = size >> 1
+    let bounds = try map_err(Mesher.extracted_rest_bounds(read model), |_| => RenderError.EmptyScene)
+    let c = Geometry.aabb_center(bounds)
+    let ext = Geometry.vec3_sub(bounds.max, bounds.min)
+    let max_ext = float_max(ext.x, float_max(ext.y, ext.z))
+    let ortho_h = float_max(max_ext * 1.4, 0.25)
+    let dist = float_max(max_ext * 2.5, 2.0)
+    let nr = 0.05
+    let fr = dist * 4.0
+    let cam_front = SceneCamera { projection: PROJ_ORTHOGRAPHIC, pos: Geometry.vec3(c.x, c.y, c.z - dist), look_at: c, up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 50.0, ortho_height: ortho_h, near: nr, far: fr }
+    let cam_right = SceneCamera { projection: PROJ_ORTHOGRAPHIC, pos: Geometry.vec3(c.x + dist, c.y, c.z), look_at: c, up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 50.0, ortho_height: ortho_h, near: nr, far: fr }
+    let cam_top = SceneCamera { projection: PROJ_ORTHOGRAPHIC, pos: Geometry.vec3(c.x, c.y + dist, c.z), look_at: c, up: Geometry.vec3(0.0, 0.0, 1.0), fov_y_deg: 50.0, ortho_height: ortho_h, near: nr, far: fr }
+    let iso_dir = Geometry.safe_norm3(Geometry.vec3(0.68, 0.52, -0.68), Geometry.vec3(0.0, 1.0, 0.0))
+    let cam_iso = SceneCamera { projection: PROJ_ORTHOGRAPHIC, pos: Geometry.vec3_add(c, Geometry.vec3_scale(iso_dir, dist)), look_at: c, up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 50.0, ortho_height: ortho_h * 1.15, near: nr, far: fr }
+    with var atlas = try new_atlas() {
+        try atlas_append_model(inout atlas, model_id, read model)
+        let pkt0 = try build_model_rest_packet(read model, model_id, cam_front, quad, quad)
+        let pkt1 = try build_model_rest_packet(read model, model_id, cam_right, quad, quad)
+        let pkt2 = try build_model_rest_packet(read model, model_id, cam_top, quad, quad)
+        let pkt3 = try build_model_rest_packet(read model, model_id, cam_iso, quad, quad)
+        let q_bytes = quad *% (1 +% (quad *% 3))
+        with var q0 = try map_err(buf_new(q_bytes), |_| => RenderError.Oom) {
+            with var q1 = try map_err(buf_new(q_bytes), |_| => RenderError.Oom) {
+                with var q2 = try map_err(buf_new(q_bytes), |_| => RenderError.Oom) {
+                    with var q3 = try map_err(buf_new(q_bytes), |_| => RenderError.Oom) {
+                        let t0 = try rasterize_packet_to_scanlines(read pkt0, read atlas, true, inout q0)
+                        let t1 = try rasterize_packet_to_scanlines(read pkt1, read atlas, true, inout q1)
+                        let t2 = try rasterize_packet_to_scanlines(read pkt2, read atlas, true, inout q2)
+                        let t3 = try rasterize_packet_to_scanlines(read pkt3, read atlas, true, inout q3)
+                        let total_scan = size *% (1 +% (size *% 3))
+                        with var full_scan = try map_err(buf_new(total_scan), |_| => RenderError.Oom) {
+                            try append_quad_pair_rows(inout full_scan, read q0, read q1, quad, true)
+                            try append_quad_pair_rows(inout full_scan, read q2, read q3, quad, false)
+                            let png_b = try map_err(Png.encode_scanlines_png(size, size, read full_scan), |e| {
+                                if Eq.eq(read e, read PngError.Oom) {
+                                    return RenderError.Oom
+                                }
+                                return RenderError.PngFailed
+                            })
+                            let psl = try map_err(bytes_slice(read png_b, 0, bytes_len(read png_b)), |_| => RenderError.Oom)
+                            let sha = try map_err(Crypto.sha256_hex(psl), |_| => RenderError.Oom)
+                            return ok(RenderImageOut { width: size, height: size, tris_drawn: t0 +% t1 +% t2 +% t3, png_bytes: png_b, png_sha256: sha })
+                        } close buf_free(take full_scan)
+                    } close buf_free(take q3)
+                } close buf_free(take q2)
+            } close buf_free(take q1)
+        } close buf_free(take q0)
+    } close free_atlas(take atlas)
+}
+
+pub fn render_scene_shot_png(packet: read Bytes, atlas: read MeshAtlas) -> Result(RenderImageOut, RenderError) {
+    let hdr = try map_err(RenderPacket.validate_packet(read packet), |_| => RenderError.InvalidPacket)
+    let cam = try map_err(RenderPacket.decode_camera(read packet, read hdr), |_| => RenderError.InvalidPacket)
+    let w = cam.viewport_w
+    let h = cam.viewport_h
+    if w < 1 or w > SHOT_MAX_W or h < 1 or h > SHOT_MAX_H {
+        return err(RenderError.InvalidViewport)
+    }
+    let scan_cap = h *% (1 +% (w *% 3))
+    with var scan = try map_err(buf_new(scan_cap), |_| => RenderError.Oom) {
+        let tris_drawn = try rasterize_packet_to_scanlines(read packet, read atlas, false, inout scan)
+        let png_b = try map_err(Png.encode_scanlines_png(w, h, read scan), |e| {
+            if Eq.eq(read e, read PngError.Oom) {
+                return RenderError.Oom
+            }
+            return RenderError.PngFailed
+        })
+        let psl = try map_err(bytes_slice(read png_b, 0, bytes_len(read png_b)), |_| => RenderError.Oom)
+        let sha = try map_err(Crypto.sha256_hex(psl), |_| => RenderError.Oom)
+        return ok(RenderImageOut { width: w, height: h, tris_drawn: tris_drawn, png_bytes: png_b, png_sha256: sha })
+    } close buf_free(take scan)
+}
+
+test "render_cpu rasterizes deterministic 4-angle model sheet and rejects invalid packets" {
+    with var b = try map_err(Sdf.new_builder(), |_| => 1) {
+        let g0 = try map_err(Sdf.begin_group(inout b, "box", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 2)
+        let mat = try map_err(Sdf.make_material(0.85, 0.35, 0.20, 0.5, 0.1, 0.0, true), |_| => 3)
+        let box_h = try map_err(Sdf.rounded_box(inout b, "box/main", true, 1.0, 0.8, 0.6, 0.1, mat), |_| => 4)
+        try map_err(Sdf.set_group_root(inout b, g0, box_h), |_| => 5)
+        with mdl = try map_err(Sdf.compile_model(read b), |_| => 6) {
+            with mesh = try map_err(Mesher.extract_model(read mdl, GRID_SIM, 4), |_| => 7) {
+                let s1 = try map_err(render_model_sheet_png(read mesh, 1, 128), |_| => 8)
+                let s2 = try map_err(render_model_sheet_png(read mesh, 1, 128), |_| => 9)
+                expect_eq(s1.width, 128)
+                expect_eq(s1.height, 128)
+                expect(s1.tris_drawn > 100)
+                expect(bytes_eq(read s1.png_sha256, read s2.png_sha256))
+                expect(bytes_eq(read s1.png_bytes, read s2.png_bytes))
+                match render_model_sheet_png(read mesh, 1, 127) {
+                    ok(_) => {
+                        expect(false)
+                    }
+                    err(e) => {
+                        expect(Eq.eq(read e, read RenderError.InvalidViewport))
+                    }
+                }
+                match render_model_sheet_png(read mesh, 1, 2048) {
+                    ok(_) => {
+                        expect(false)
+                    }
+                    err(e) => {
+                        expect(Eq.eq(read e, read RenderError.InvalidViewport))
+                    }
+                }
+                with atlas = try map_err(new_atlas(), |_| => 10) {
+                    match render_scene_shot_png("truncated", read atlas) {
+                        ok(_) => {
+                            expect(false)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read RenderError.InvalidPacket))
+                        }
+                    }
+                } close free_atlas(take atlas)
+            } close Mesher.free_extracted_model(take mesh)
+        } close Sdf.free_model(take mdl)
+    } close Sdf.free_builder(take b)
+}
