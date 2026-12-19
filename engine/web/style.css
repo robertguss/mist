@@ -820,8 +820,8 @@ html, body {
   }
 
   .game-hud-pill {
-    top: max(60px, calc(env(safe-area-inset-top) + 48px));
-    left: max(10px, env(safe-area-inset-left));
+    top: max(68px, calc(env(safe-area-inset-top) + 56px));
+    left: max(14px, env(safe-area-inset-left));
     padding: 4px 10px;
     font-size: 11px;
   }

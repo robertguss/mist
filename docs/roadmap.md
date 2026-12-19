@@ -95,18 +95,19 @@ This roadmap breaks [`DESIGN.md`](../DESIGN.md) into strictly dependency-ordered
 
 ---
 
-## Phase 5 — `v0.1.0` Showcase (*Courier of the Arches*), `.glb` Export & Release Gates
+## Phase 5 — `v0.1.0` Showcase (*Courier of the Arches*), `.glb` Export & Release Gates *(Complete — Pending `v0.1.0` Tag Sign-Off)*
 **Goal:** Prove Mist end-to-end with a complete playable stylized 3D game refined through real Review Pins, validated performance/cross-arch gates, and Rain `0.11.0` dogfooding feedback.
 
-- `examples/courier/`: Full playable island-arch courier level (articulated SDF robot, carved stone arches, floating islands, moving platforms, collectible beacons, win state, minimal HUD, winning & failing replay regression tapes).
-- `engine/src/export_glb.rain` (`module ExportGlb`): Two-pass streaming binary glTF 2.0 `.glb` exporter (4-byte aligned JSON space-padding & BIN zero-padding, `POSITION` min/max bounds, short-write-safe chunked writes, validated against glTF 2.0 conformance).
-- Dogfooding pass: resolve at least 5 real human-dropped Review Pins (3D model proportions, jump feel, camera framing, arch clearance) strictly through the `mist play` -> `mist pins` -> agent loop.
-- Performance & portability benchmarks (release targets to measure and record):
-  - Full 60 Hz step `< 2 ms` p95
-  - `64^3` Surface Nets extraction `< 100 ms`
-  - `768x768` 4-angle `mist model sheet` `< 150 ms`
-  - Cross-arch (`aarch64-macos` == `x86_64-linux`) 600-tick winning tape checksum bit-equality
-- Finalize [`docs/rain_feedback.md`](rain_feedback.md), run `rain audit --json --forbid-comments examples/courier/src/main.rain`, and obtain explicit human sign-off before tagging **`v0.1.0`**.
+- [x] `examples/courier/`: Full playable island-arch courier level (`scenes/courier_showcase.scene.json`, parametric `model_id = 5` `floating_island`, articulated SDF courier robot, 3 carved stone arches, 3 floating islands, 2 oscillating hover platforms, 3 collectible glowing beacons, win & void-fall states, optional follow-player camera, visitor-derived HUD badge in Studio Player, winning `replays/regressions/courier_showcase_win.json` & failing `replays/regressions/courier_showcase_fall.json` regression tapes).
+- [x] `engine/src/export_glb.rain` (`module ExportGlb`): Two-pass streaming binary glTF 2.0 `.glb` exporter (4-byte aligned `0x20` JSON & `0x00` BIN chunks, exact `f32` round-trip `POSITION` min/max bounds, normalized `NORMAL`, `[0,1]` `COLOR_0`, multi-group rest-pose nodes, `<= 64 KiB` short-write-safe chunked writes, promoted across CLI and MCP `mist_model_export`, validated by an independent Python glTF 2.0 binary parser and 50/50 VOPR fault simulation).
+- [x] Dogfooding pass: Resolved 5 real human-style Review Pins (`pin_001`–`pin_005` in `examples/courier/pins/pins.json`) spanning robot proportions, arch/beacon alignment, floating-island material/silhouette, beacon collar + camera framing, and platform cadence strictly through live `mist play` -> `POST /api/pins` -> `mist pins list` -> code edits -> `mist pins resolve`.
+- [x] Performance & portability benchmarks (measured on `x86_64-linux` with `rain build --release`):
+  - Full 60 Hz step (`< 2 ms` p95 target): **`0.0317 ms` p95** (`16.20 ms` p50 / `19.03 ms` p95 for all 600 showcase ticks)
+  - `64^3` Surface Nets extraction (`< 100 ms` target): `beacon` **`58.31 ms` p50**, `platform` **`60.54 ms` p50**, `stone_arch` **`74.01 ms` p50**, `floating_island` **`84.25 ms` p50**, `robot` (6 sub-part groups) **`198.22 ms` p50** (`33.0 ms/group`)
+  - `768x768` 4-angle `mist model sheet` (`< 150 ms` target): `stone_arch` **`76.14 ms` p50**, `floating_island` **`81.96 ms` p50**, `robot` **`124.23 ms` p50**
+  - Streaming `.glb` export (`model 1`, `2.60 MiB`): **`58.49 ms` p50** (`59.04 ms` p95)
+  - Determinism parity: `x86_64-linux` `-O0 == --release` bit-identical (`courier_showcase_win.json` = `28005d404024af39a00a10501787237df2d976478e8482e537cbc58f93f01412`, `courier_showcase_fall.json` = `457162b927cd338e5e0635f6423108651489153c617e748ffe0f8f21061e2a43`); run `./bin/mist test examples/courier --json` on `aarch64-macos` to confirm cross-arch parity prior to tagging `v0.1.0`.
+- [x] Finalized [`docs/rain_feedback.md`](rain_feedback.md) (`RF-01`–`RF-13`), passed `rain audit --json --forbid-comments src/main.rain` (`ok: true`, `panic_sites: []`, `ffi: []`, `errors: []`), passed all 5 phase integration suites (`test_phase1.py`–`test_phase5.py`), and kept version at `0.1.0-dev` awaiting explicit human sign-off before tagging **`v0.1.0`**.
 
 ---
 

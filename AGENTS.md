@@ -34,6 +34,7 @@ Because Rain `0.11.0`'s no-file `rain check` / `rain sim` / `rain audit` hardcod
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/png.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/mesher.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/export_obj.rain)
+(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/export_glb.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/replay.rain)
 (cd examples/courier && rain check --forbid-comments && rain format --check --forbid-comments && rain test --sanitize && rain audit --json --forbid-comments src/main.rain)
 (cd examples/courier && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/main.rain)
@@ -43,10 +44,12 @@ Because Rain `0.11.0`'s no-file `rain check` / `rain sim` / `rain audit` hardcod
 ./bin/mist test examples/courier --json
 ./bin/mist --project examples/courier model check 1 --res preview --workers 4 --json
 ./bin/mist --project examples/courier model check 2 --res preview --workers 4 --json
+./bin/mist --project examples/courier model check 5 --res preview --workers 4 --json
 python3 tests/test_phase1.py
 python3 tests/test_phase2a.py
 python3 tests/test_phase2b.py
 python3 tests/test_phase3.py
 python3 tests/test_phase4.py
+python3 tests/test_phase5.py
 ```
 Every feature must ship positive and negative tests proving real behavior.
