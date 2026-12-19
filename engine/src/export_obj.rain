@@ -1,0 +1,855 @@
+module ExportObj
+
+import Geometry
+import Sdf
+import Mesher
+import std.Crypto
+import std.Path
+
+pub const OBJ_CHUNK_FLUSH: Int = 49152
+pub const MAX_CACHE_BYTES: Int = 16777216
+pub const CACHE_MAGIC: Int = 1297371981
+pub const CACHE_VERSION: Int = 1
+
+derive(Eq)
+pub enum ExportError {
+    Oom,
+    Io,
+    ShortWriteStall,
+    CorruptCache,
+    MeshFailed,
+    InvalidPath
+}
+
+pub value struct ObjExportStats {
+    bytes_written: Int,
+    groups: Int,
+    verts: Int,
+    tris: Int,
+    bounds: Aabb
+}
+
+pub linear struct CachedExtractResult {
+    model: ExtractedModel,
+    cache_hit: Bool,
+    cache_key: Bytes
+}
+
+wire(le) struct CacheHeaderWire {
+    magic: i64,
+    version: i64,
+    mesher_rev: i64,
+    grid_res: i64,
+    group_count: i64,
+    part_count: i64,
+    vert_count: i64,
+    tri_count: i64,
+    total_topo_verts: i64,
+    total_topo_tris: i64,
+    recipe_sha_len: i64,
+    mesh_sha_len: i64
+}
+
+wire(le) struct CacheLenWire {
+    len: i64
+}
+
+wire(le) struct CacheGroupWire {
+    group_id: i64,
+    parent_group_id: i64,
+    name_len: i64,
+    vert_start: i64,
+    vert_count: i64,
+    tri_start: i64,
+    tri_count: i64,
+    ox: i64,
+    oy: i64,
+    oz: i64,
+    rx: i64,
+    ry: i64,
+    rz: i64,
+    rw: i64,
+    bmin_x: i64,
+    bmin_y: i64,
+    bmin_z: i64,
+    bmax_x: i64,
+    bmax_y: i64,
+    bmax_z: i64
+}
+
+wire(le) struct CacheVertWire {
+    px: i64,
+    py: i64,
+    pz: i64,
+    nx: i64,
+    ny: i64,
+    nz: i64,
+    cr: i64,
+    cg: i64,
+    cb: i64,
+    ca: i64,
+    part_id: i64,
+    flat_flag: i64
+}
+
+wire(le) struct CacheTriWire {
+    a: i64,
+    b: i64,
+    c: i64,
+    part_id: i64,
+    seam_runner_up: i64
+}
+
+pub fn free_cached_extract(r: take CachedExtractResult) -> Unit {
+    let CachedExtractResult { model: m, cache_hit: _, cache_key: _ } = r
+    Mesher.free_extracted_model(take m)
+}
+
+pub fn drain_buf_with(buf: inout ByteBuf, write_fn: fn(read ByteBuf) -> Result(Int, Int)) -> Result(Int, ExportError) {
+    var total = 0
+    while buf_len(read buf) > 0 {
+        let rem = buf_len(read buf)
+        var written = 0
+        match write_fn(read buf) {
+            ok(n) => {
+                written = n
+            }
+            err(code) => {
+                if code == 2 {
+                    return err(ExportError.Oom)
+                }
+                return err(ExportError.Io)
+            }
+        }
+        if written <= 0 or written > rem {
+            return err(ExportError.ShortWriteStall)
+        }
+        try map_err(buf_consume_front(inout buf, written), |_| => ExportError.Oom)
+        total = total +% written
+    }
+    return ok(total)
+}
+
+fn append_obj_vec3_line(buf: inout ByteBuf, tag: read Bytes, v: Vec3) -> Result(Unit, ExportError) {
+    try map_err(buf_append_bytes(inout buf, read tag), |_| => ExportError.Oom)
+    try map_err(buf_push_byte(inout buf, 32), |_| => ExportError.Oom)
+    try map_err(buf_append_float(inout buf, Geometry.canon_f64(v.x)), |_| => ExportError.Oom)
+    try map_err(buf_push_byte(inout buf, 32), |_| => ExportError.Oom)
+    try map_err(buf_append_float(inout buf, Geometry.canon_f64(v.y)), |_| => ExportError.Oom)
+    try map_err(buf_push_byte(inout buf, 32), |_| => ExportError.Oom)
+    try map_err(buf_append_float(inout buf, Geometry.canon_f64(v.z)), |_| => ExportError.Oom)
+    return map_err(buf_push_byte(inout buf, 10), |_| => ExportError.Oom)
+}
+
+fn append_obj_face_line(buf: inout ByteBuf, ia: Int, ib: Int, ic: Int) -> Result(Unit, ExportError) {
+    try map_err(buf_append_slice(inout buf, str_slice("f ")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout buf, ia), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout buf, str_slice("//")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout buf, ia), |_| => ExportError.Oom)
+    try map_err(buf_push_byte(inout buf, 32), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout buf, ib), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout buf, str_slice("//")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout buf, ib), |_| => ExportError.Oom)
+    try map_err(buf_push_byte(inout buf, 32), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout buf, ic), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout buf, str_slice("//")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout buf, ic), |_| => ExportError.Oom)
+    return map_err(buf_push_byte(inout buf, 10), |_| => ExportError.Oom)
+}
+
+pub fn stream_obj_with(model: read ExtractedModel, write_fn: fn(read ByteBuf) -> Result(Int, Int)) -> Result(ObjExportStats, ExportError) {
+    let gn = Mesher.extracted_group_count(read model)
+    let vn = Mesher.extracted_vert_count(read model)
+    let tn = Mesher.extracted_tri_count(read model)
+    let bounds = try map_err(Mesher.extracted_rest_bounds(read model), |_| => ExportError.MeshFailed)
+    with var chunk = try map_err(buf_new(65536), |_| => ExportError.Oom) {
+        var total_written = 0
+        for gi in 0 .. gn {
+            let g = try map_err(Mesher.extracted_group_at(read model, gi), |_| => ExportError.MeshFailed)
+            try map_err(buf_append_slice(inout chunk, str_slice("o ")), |_| => ExportError.Oom)
+            try map_err(buf_append_bytes(inout chunk, read g.name), |_| => ExportError.Oom)
+            try map_err(buf_push_byte(inout chunk, 10), |_| => ExportError.Oom)
+            let vend = g.vert_start +% g.vert_count
+            for vi in g.vert_start .. vend {
+                let dv = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => ExportError.MeshFailed)
+                let wp = Geometry.vec3_add(g.offset, Geometry.quat_rotate_vec3(g.rot, dv.pos))
+                let wn = Geometry.safe_norm3(Geometry.quat_rotate_vec3(g.rot, dv.normal), dv.normal)
+                try append_obj_vec3_line(inout chunk, "v", wp)
+                try append_obj_vec3_line(inout chunk, "vn", wn)
+                if buf_len(read chunk) >= OBJ_CHUNK_FLUSH {
+                    let w = try drain_buf_with(inout chunk, write_fn)
+                    total_written = total_written +% w
+                }
+            }
+            var cur_pid = -1
+            let tend = g.tri_start +% g.tri_count
+            for ti in g.tri_start .. tend {
+                let tr = try map_err(Mesher.extracted_tri_at(read model, ti), |_| => ExportError.MeshFailed)
+                if tr.part_id != cur_pid {
+                    cur_pid = tr.part_id
+                    try map_err(buf_append_slice(inout chunk, str_slice("g ")), |_| => ExportError.Oom)
+                    if cur_pid > 0 and cur_pid < Mesher.extracted_part_count(read model) {
+                        let pp = try map_err(Mesher.extracted_part_path(read model, cur_pid), |_| => ExportError.Oom)
+                        try map_err(buf_append_bytes(inout chunk, read pp), |_| => ExportError.Oom)
+                    } else {
+                        try map_err(buf_append_bytes(inout chunk, read g.name), |_| => ExportError.Oom)
+                    }
+                    try map_err(buf_push_byte(inout chunk, 10), |_| => ExportError.Oom)
+                }
+                try append_obj_face_line(inout chunk, tr.a +% 1, tr.b +% 1, tr.c +% 1)
+                if buf_len(read chunk) >= OBJ_CHUNK_FLUSH {
+                    let w = try drain_buf_with(inout chunk, write_fn)
+                    total_written = total_written +% w
+                }
+            }
+        }
+        let tail = try drain_buf_with(inout chunk, write_fn)
+        total_written = total_written +% tail
+        return ok(ObjExportStats { bytes_written: total_written, groups: gn, verts: vn, tris: tn, bounds: bounds })
+    } close buf_free(take chunk)
+}
+
+pub fn export_obj_file(path: read Bytes, model: read ExtractedModel) -> Result(ObjExportStats, ExportError) with Files {
+    if bytes_len(read path) == 0 {
+        return err(ExportError.InvalidPath)
+    }
+    with f = try map_err(file_open(read path, 1), |c| {
+        if c == 2 {
+            return ExportError.Oom
+        }
+        return ExportError.Io
+    }) {
+        let stats = try stream_obj_with(read model, |b| => file_write_chunk(read f, read b))
+        try map_err(file_sync_fd(read f), |c| {
+            if c == 2 {
+                return ExportError.Oom
+            }
+            return ExportError.Io
+        })
+        return ok(stats)
+    } close file_close(take f)
+}
+
+pub fn cache_key_for(model: read SdfModel, res: Int) -> Result(Bytes, ExportError) {
+    let rsha = try map_err(Sdf.model_recipe_sha256(read model), |_| => ExportError.Oom)
+    with var b = try map_err(buf_new(128), |_| => ExportError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("MIST_CACHE_V1:")), |_| => ExportError.Oom)
+        try map_err(buf_append_bytes(inout b, read rsha), |_| => ExportError.Oom)
+        try map_err(buf_push_byte(inout b, 58), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout b, res), |_| => ExportError.Oom)
+        try map_err(buf_push_byte(inout b, 58), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout b, MESHER_REV), |_| => ExportError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ExportError.Oom)
+        return map_err(Crypto.sha256_hex(sl), |_| => ExportError.Oom)
+    } close buf_free(take b)
+}
+
+fn concat2(a: read Bytes, b: read Bytes) -> Result(Bytes, ExportError) {
+    with var buf = try map_err(buf_new(bytes_len(read a) +% bytes_len(read b) +% 4), |_| => ExportError.Oom) {
+        try map_err(buf_append_bytes(inout buf, read a), |_| => ExportError.Oom)
+        try map_err(buf_append_bytes(inout buf, read b), |_| => ExportError.Oom)
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => ExportError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ExportError.Oom)
+    } close buf_free(take buf)
+}
+
+pub fn encode_cache_bytes(model: read ExtractedModel) -> Result(Bytes, ExportError) {
+    let gn = Mesher.extracted_group_count(read model)
+    let pn = Mesher.extracted_part_count(read model)
+    let vn = Mesher.extracted_vert_count(read model)
+    let tn = Mesher.extracted_tri_count(read model)
+    let rsha = try map_err(Mesher.extracted_recipe_sha256(read model), |_| => ExportError.Oom)
+    let msha = try map_err(Mesher.extracted_mesh_sha256(read model), |_| => ExportError.Oom)
+    with var buf = try map_err(buf_new(4096), |_| => ExportError.Oom) {
+        let hdr = CacheHeaderWire { magic: CACHE_MAGIC, version: CACHE_VERSION, mesher_rev: MESHER_REV, grid_res: Mesher.extracted_grid_res(read model), group_count: gn, part_count: pn, vert_count: vn, tri_count: tn, total_topo_verts: Mesher.extracted_total_topo_verts(read model), total_topo_tris: Mesher.extracted_total_topo_tris(read model), recipe_sha_len: bytes_len(read rsha), mesh_sha_len: bytes_len(read msha) }
+        try map_err(wire_append(inout buf, hdr), |_| => ExportError.Oom)
+        try map_err(buf_append_bytes(inout buf, read rsha), |_| => ExportError.Oom)
+        try map_err(buf_append_bytes(inout buf, read msha), |_| => ExportError.Oom)
+        for pi in 0 .. pn {
+            let pp = try map_err(Mesher.extracted_part_path(read model, pi), |_| => ExportError.Oom)
+            try map_err(wire_append(inout buf, CacheLenWire { len: bytes_len(read pp) }), |_| => ExportError.Oom)
+            try map_err(buf_append_bytes(inout buf, read pp), |_| => ExportError.Oom)
+        }
+        for gi in 0 .. gn {
+            let g = try map_err(Mesher.extracted_group_at(read model, gi), |_| => ExportError.MeshFailed)
+            let gw = CacheGroupWire { group_id: g.group_id, parent_group_id: g.parent_group_id, name_len: bytes_len(read g.name), vert_start: g.vert_start, vert_count: g.vert_count, tri_start: g.tri_start, tri_count: g.tri_count, ox: float_to_bits(g.offset.x), oy: float_to_bits(g.offset.y), oz: float_to_bits(g.offset.z), rx: float_to_bits(g.rot.x), ry: float_to_bits(g.rot.y), rz: float_to_bits(g.rot.z), rw: float_to_bits(g.rot.w), bmin_x: float_to_bits(g.bounds.min.x), bmin_y: float_to_bits(g.bounds.min.y), bmin_z: float_to_bits(g.bounds.min.z), bmax_x: float_to_bits(g.bounds.max.x), bmax_y: float_to_bits(g.bounds.max.y), bmax_z: float_to_bits(g.bounds.max.z) }
+            try map_err(wire_append(inout buf, gw), |_| => ExportError.Oom)
+            try map_err(buf_append_bytes(inout buf, read g.name), |_| => ExportError.Oom)
+        }
+        for vi in 0 .. vn {
+            let v = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => ExportError.MeshFailed)
+            var ff = 0
+            if v.flat_shaded {
+                ff = 1
+            }
+            let vw = CacheVertWire { px: float_to_bits(v.pos.x), py: float_to_bits(v.pos.y), pz: float_to_bits(v.pos.z), nx: float_to_bits(v.normal.x), ny: float_to_bits(v.normal.y), nz: float_to_bits(v.normal.z), cr: float_to_bits(v.color.r), cg: float_to_bits(v.color.g), cb: float_to_bits(v.color.b), ca: float_to_bits(v.color.a), part_id: v.part_id, flat_flag: ff }
+            try map_err(wire_append(inout buf, vw), |_| => ExportError.Oom)
+        }
+        for ti in 0 .. tn {
+            let t = try map_err(Mesher.extracted_tri_at(read model, ti), |_| => ExportError.MeshFailed)
+            let tw = CacheTriWire { a: t.a, b: t.b, c: t.c, part_id: t.part_id, seam_runner_up: t.seam_runner_up }
+            try map_err(wire_append(inout buf, tw), |_| => ExportError.Oom)
+        }
+        let payload_sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => ExportError.Oom)
+        let digest = try map_err(Crypto.sha256(payload_sl), |_| => ExportError.Oom)
+        try map_err(buf_append_bytes(inout buf, read digest), |_| => ExportError.Oom)
+        let all_sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => ExportError.Oom)
+        return map_err(bytes_from_slice(all_sl), |_| => ExportError.Oom)
+    } close buf_free(take buf)
+}
+
+pub fn decode_cache_bytes(raw: read Bytes, expect_recipe_sha: read Bytes, expect_res: Int) -> Result(ExtractedModel, ExportError) {
+    let total = bytes_len(read raw)
+    let hdr_sz = wire_size(CacheHeaderWire)
+    if total < hdr_sz +% 32 or total > MAX_CACHE_BYTES {
+        return err(ExportError.CorruptCache)
+    }
+    let payload_len = total -% 32
+    let payload_sl = try map_err(bytes_slice(read raw, 0, payload_len), |_| => ExportError.CorruptCache)
+    let expected_sig = try map_err(bytes_slice(read raw, payload_len, 32), |_| => ExportError.CorruptCache)
+    let actual_sig_b = try map_err(Crypto.sha256(payload_sl), |_| => ExportError.Oom)
+    let actual_sig = try map_err(bytes_slice(read actual_sig_b, 0, bytes_len(read actual_sig_b)), |_| => ExportError.CorruptCache)
+    if not Crypto.ct_eq(actual_sig, expected_sig) {
+        return err(ExportError.CorruptCache)
+    }
+    let hsl = try map_err(bytes_slice(read raw, 0, hdr_sz), |_| => ExportError.CorruptCache)
+    let hdr = try map_err(wire_decode(CacheHeaderWire, hsl), |_| => ExportError.CorruptCache)
+    if hdr.magic != CACHE_MAGIC or hdr.version != CACHE_VERSION or hdr.mesher_rev != MESHER_REV or hdr.grid_res != expect_res {
+        return err(ExportError.CorruptCache)
+    }
+    if hdr.group_count < 1 or hdr.group_count > MAX_GROUPS or hdr.part_count < 1 or hdr.part_count > MAX_PARTS {
+        return err(ExportError.CorruptCache)
+    }
+    if hdr.vert_count < 1 or hdr.vert_count > MAX_MESH_VERTS or hdr.tri_count < 1 or hdr.tri_count > MAX_MESH_TRIS {
+        return err(ExportError.CorruptCache)
+    }
+    if hdr.recipe_sha_len < 1 or hdr.recipe_sha_len > 128 or hdr.mesh_sha_len < 1 or hdr.mesh_sha_len > 128 {
+        return err(ExportError.CorruptCache)
+    }
+    var off = hdr_sz
+    if off +% hdr.recipe_sha_len +% hdr.mesh_sha_len > payload_len {
+        return err(ExportError.CorruptCache)
+    }
+    let rsl = try map_err(bytes_slice(read raw, off, hdr.recipe_sha_len), |_| => ExportError.CorruptCache)
+    let rsha = try map_err(bytes_from_slice(rsl), |_| => ExportError.Oom)
+    off = off +% hdr.recipe_sha_len
+    if not bytes_eq(read rsha, read expect_recipe_sha) {
+        return err(ExportError.CorruptCache)
+    }
+    let msl = try map_err(bytes_slice(read raw, off, hdr.mesh_sha_len), |_| => ExportError.CorruptCache)
+    let msha = try map_err(bytes_from_slice(msl), |_| => ExportError.Oom)
+    off = off +% hdr.mesh_sha_len
+    let lsz = wire_size(CacheLenWire)
+    let gsz = wire_size(CacheGroupWire)
+    let vsz = wire_size(CacheVertWire)
+    let tsz = wire_size(CacheTriWire)
+    var groups = try map_err(list_new(GroupMeshSpan, hdr.group_count), |_| => ExportError.Oom)
+    match list_new(Bytes, hdr.part_count) {
+        err(_) => {
+            list_free(take groups)
+            return err(ExportError.Oom)
+        }
+        ok(pp0) => {
+            var part_paths = pp0
+            match list_new(DisplayVertex, hdr.vert_count) {
+                err(_) => {
+                    list_free(take part_paths)
+                    list_free(take groups)
+                    return err(ExportError.Oom)
+                }
+                ok(vs0) => {
+                    var verts = vs0
+                    match list_new(DisplayTri, hdr.tri_count) {
+                        err(_) => {
+                            list_free(take verts)
+                            list_free(take part_paths)
+                            list_free(take groups)
+                            return err(ExportError.Oom)
+                        }
+                        ok(ts0) => {
+                            var tris = ts0
+                            var failed = false
+                            var ferr = ExportError.CorruptCache
+                            for pi in 0 .. hdr.part_count {
+                                if not failed {
+                                    if off +% lsz > payload_len {
+                                        failed = true
+                                    } else {
+                                        match bytes_slice(read raw, off, lsz) {
+                                            err(_) => {
+                                                failed = true
+                                            }
+                                            ok(lsl) => {
+                                                match wire_decode(CacheLenWire, lsl) {
+                                                    err(_) => {
+                                                        failed = true
+                                                    }
+                                                    ok(lw) => {
+                                                        off = off +% lsz
+                                                        if lw.len < 0 or lw.len > 4096 or off +% lw.len > payload_len {
+                                                            failed = true
+                                                        } else {
+                                                            match bytes_slice(read raw, off, lw.len) {
+                                                                err(_) => {
+                                                                    failed = true
+                                                                }
+                                                                ok(psl) => {
+                                                                    match bytes_from_slice(psl) {
+                                                                        err(_) => {
+                                                                            failed = true
+                                                                            ferr = ExportError.Oom
+                                                                        }
+                                                                        ok(ps) => {
+                                                                            off = off +% lw.len
+                                                                            if not is_ok(list_push(inout part_paths, ps)) {
+                                                                                failed = true
+                                                                                ferr = ExportError.Oom
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for gi in 0 .. hdr.group_count {
+                                if not failed {
+                                    if off +% gsz > payload_len {
+                                        failed = true
+                                    } else {
+                                        match bytes_slice(read raw, off, gsz) {
+                                            err(_) => {
+                                                failed = true
+                                            }
+                                            ok(gsl) => {
+                                                match wire_decode(CacheGroupWire, gsl) {
+                                                    err(_) => {
+                                                        failed = true
+                                                    }
+                                                    ok(gw) => {
+                                                        off = off +% gsz
+                                                        let gid = gw.group_id
+                                                        if gid < 0 or gid > 65535 or gw.name_len < 0 or gw.name_len > 4096 or off +% gw.name_len > payload_len {
+                                                            failed = true
+                                                        } else {
+                                                            match bytes_slice(read raw, off, gw.name_len) {
+                                                                err(_) => {
+                                                                    failed = true
+                                                                }
+                                                                ok(nsl) => {
+                                                                    match bytes_from_slice(nsl) {
+                                                                        err(_) => {
+                                                                            failed = true
+                                                                            ferr = ExportError.Oom
+                                                                        }
+                                                                        ok(gn_b) => {
+                                                                            off = off +% gw.name_len
+                                                                            let span = GroupMeshSpan { group_id: gid, parent_group_id: gw.parent_group_id, name: gn_b, offset: Geometry.vec3(float_from_bits(gw.ox), float_from_bits(gw.oy), float_from_bits(gw.oz)), rot: Quat { x: float_from_bits(gw.rx), y: float_from_bits(gw.ry), z: float_from_bits(gw.rz), w: float_from_bits(gw.rw) }, vert_start: gw.vert_start, vert_count: gw.vert_count, tri_start: gw.tri_start, tri_count: gw.tri_count, bounds: Aabb { min: Geometry.vec3(float_from_bits(gw.bmin_x), float_from_bits(gw.bmin_y), float_from_bits(gw.bmin_z)), max: Geometry.vec3(float_from_bits(gw.bmax_x), float_from_bits(gw.bmax_y), float_from_bits(gw.bmax_z)) } }
+                                                                            if not is_ok(list_push(inout groups, span)) {
+                                                                                failed = true
+                                                                                ferr = ExportError.Oom
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for vi in 0 .. hdr.vert_count {
+                                if not failed {
+                                    if off +% vsz > payload_len {
+                                        failed = true
+                                    } else {
+                                        match bytes_slice(read raw, off, vsz) {
+                                            err(_) => {
+                                                failed = true
+                                            }
+                                            ok(vsl) => {
+                                                match wire_decode(CacheVertWire, vsl) {
+                                                    err(_) => {
+                                                        failed = true
+                                                    }
+                                                    ok(vw) => {
+                                                        off = off +% vsz
+                                                        let vpid = vw.part_id
+                                                        if vpid < 0 or vpid > 65535 {
+                                                            failed = true
+                                                        } else {
+                                                            let dv = DisplayVertex { pos: Geometry.vec3(float_from_bits(vw.px), float_from_bits(vw.py), float_from_bits(vw.pz)), normal: Geometry.vec3(float_from_bits(vw.nx), float_from_bits(vw.ny), float_from_bits(vw.nz)), color: Color { r: float_from_bits(vw.cr), g: float_from_bits(vw.cg), b: float_from_bits(vw.cb), a: float_from_bits(vw.ca) }, part_id: vpid, flat_shaded: vw.flat_flag != 0 }
+                                                            if not is_ok(list_push(inout verts, dv)) {
+                                                                failed = true
+                                                                ferr = ExportError.Oom
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for ti in 0 .. hdr.tri_count {
+                                if not failed {
+                                    if off +% tsz > payload_len {
+                                        failed = true
+                                    } else {
+                                        match bytes_slice(read raw, off, tsz) {
+                                            err(_) => {
+                                                failed = true
+                                            }
+                                            ok(tsl) => {
+                                                match wire_decode(CacheTriWire, tsl) {
+                                                    err(_) => {
+                                                        failed = true
+                                                    }
+                                                    ok(tw) => {
+                                                        off = off +% tsz
+                                                        let ta = tw.a
+                                                        let tb = tw.b
+                                                        let tc = tw.c
+                                                        let tpid = tw.part_id
+                                                        let tru = tw.seam_runner_up
+                                                        if ta < 0 or ta >= hdr.vert_count or ta > 4294967295 or tb < 0 or tb >= hdr.vert_count or tb > 4294967295 or tc < 0 or tc >= hdr.vert_count or tc > 4294967295 or tpid < 0 or tpid > 65535 or tru < 0 or tru > 65535 {
+                                                            failed = true
+                                                        } else {
+                                                            let dt = DisplayTri { a: ta, b: tb, c: tc, part_id: tpid, seam_runner_up: tru }
+                                                            if not is_ok(list_push(inout tris, dt)) {
+                                                                failed = true
+                                                                ferr = ExportError.Oom
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if failed or off != payload_len {
+                                list_free(take tris)
+                                list_free(take verts)
+                                list_free(take part_paths)
+                                list_free(take groups)
+                                return err(ferr)
+                            }
+                            return ok(Mesher.extracted_from_parts(take groups, take part_paths, take verts, take tris, rsha, msha, hdr.grid_res, hdr.total_topo_verts, hdr.total_topo_tris))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn write_bytes_atomic(path: read Bytes, data: read Bytes) -> Result(Unit, ExportError) with Files {
+    let tmp = try concat2(read path, ".tmp")
+    with f = try map_err(file_open(read tmp, 1), |c| {
+        if c == 2 {
+            return ExportError.Oom
+        }
+        return ExportError.Io
+    }) {
+        with var chunk = try map_err(buf_new(65536), |_| => ExportError.Oom) {
+            let total = bytes_len(read data)
+            var off = 0
+            while off < total {
+                var take_n = total -% off
+                if take_n > OBJ_CHUNK_FLUSH {
+                    take_n = OBJ_CHUNK_FLUSH
+                }
+                let sl = try map_err(bytes_slice(read data, off, take_n), |_| => ExportError.Oom)
+                try map_err(buf_append_slice(inout chunk, sl), |_| => ExportError.Oom)
+                _ = try drain_buf_with(inout chunk, |b| => file_write_chunk(read f, read b))
+                off = off +% take_n
+            }
+        } close buf_free(take chunk)
+        try map_err(file_sync_fd(read f), |c| {
+            if c == 2 {
+                return ExportError.Oom
+            }
+            return ExportError.Io
+        })
+    } close file_close(take f)
+    return map_err(file_rename(read tmp, read path), |c| {
+        if c == 2 {
+            return ExportError.Oom
+        }
+        return ExportError.Io
+    })
+}
+
+fn read_bytes_stream(path: read Bytes) -> Result(Bytes, ExportError) with Files {
+    with f = try map_err(file_open(read path, 0), |c| {
+        if c == 2 {
+            return ExportError.Oom
+        }
+        return ExportError.Io
+    }) {
+        with var out = try map_err(buf_new(4096), |_| => ExportError.Oom) {
+            with var tmp = try map_err(buf_new(65536), |_| => ExportError.Oom) {
+                while true {
+                    buf_clear(inout tmp)
+                    let n = try map_err(file_read_chunk(read f, inout tmp, OBJ_CHUNK_FLUSH), |c| {
+                        if c == 2 {
+                            return ExportError.Oom
+                        }
+                        return ExportError.Io
+                    })
+                    if n <= 0 {
+                        break
+                    }
+                    if buf_len(read out) +% n > MAX_CACHE_BYTES {
+                        return err(ExportError.CorruptCache)
+                    }
+                    let sl = try map_err(buf_slice(read tmp, 0, n), |_| => ExportError.Oom)
+                    try map_err(buf_append_slice(inout out, sl), |_| => ExportError.Oom)
+                }
+            } close buf_free(take tmp)
+            let all = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => ExportError.Oom)
+            return map_err(bytes_from_slice(all), |_| => ExportError.Oom)
+        } close buf_free(take out)
+    } close file_close(take f)
+}
+
+pub fn load_or_extract_cached(cache_dir: read Bytes, model: read SdfModel, res: Int, workers: Int, use_cache: Bool) -> Result(CachedExtractResult, ExportError) with Files {
+    let key = try cache_key_for(read model, res)
+    let rsha = try map_err(Sdf.model_recipe_sha256(read model), |_| => ExportError.Oom)
+    let fname = try concat2(read key, ".mistmesh")
+    let fpath = try map_err(Path.join(read cache_dir, read fname), |_| => ExportError.InvalidPath)
+    if use_cache and file_exists(read fpath) {
+        match read_bytes_stream(read fpath) {
+            ok(raw) => {
+                match decode_cache_bytes(read raw, read rsha, res) {
+                    ok(em) => {
+                        return ok(CachedExtractResult { model: em, cache_hit: true, cache_key: key })
+                    }
+                    err(_) => {
+                    }
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    let extracted = try map_err(Mesher.extract_model(read model, res, workers), |e| {
+        if Eq.eq(read e, read MeshError.Oom) {
+            return ExportError.Oom
+        }
+        return ExportError.MeshFailed
+    })
+    if use_cache {
+        _ = dir_create(read cache_dir)
+        match encode_cache_bytes(read extracted) {
+            ok(blob) => {
+                _ = write_bytes_atomic(read fpath, read blob)
+            }
+            err(_) => {
+            }
+        }
+    }
+    return ok(CachedExtractResult { model: extracted, cache_hit: false, cache_key: key })
+}
+
+test "export_obj short-write safety 17-byte chunks zero-write rejection and mock files round-trip" {
+    match buf_new(64) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                if is_ok(buf_append_slice(inout b, str_slice("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))) {
+                    match buf_new(128) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(s0) => {
+                            with var sink = s0 {
+                                var calls = 0
+                                let res = drain_buf_with(inout b, |rem| {
+                                    calls = calls +% 1
+                                    var n = buf_len(read rem)
+                                    if n > 17 {
+                                        n = 17
+                                    }
+                                    match buf_slice(read rem, 0, n) {
+                                        err(_) => {
+                                            return err(2)
+                                        }
+                                        ok(sl) => {
+                                            match buf_append_slice(inout sink, sl) {
+                                                err(_) => {
+                                                    return err(2)
+                                                }
+                                                ok(_) => {
+                                                    return ok(n)
+                                                }
+                                            }
+                                        }
+                                    }
+                                })
+                                match res {
+                                    err(e) => {
+                                        expect(sim_is_active())
+                                        expect(Eq.eq(read e, read ExportError.Oom))
+                                    }
+                                    ok(total) => {
+                                        expect_eq(total, 62)
+                                        expect(calls == 4)
+                                        expect_eq(buf_len(read b), 0)
+                                        match buf_slice(read sink, 0, buf_len(read sink)) {
+                                            err(_) => {
+                                                expect(sim_is_active())
+                                            }
+                                            ok(ssl) => {
+                                                expect(slice_eq(ssl, str_slice("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")))
+                                            }
+                                        }
+                                    }
+                                }
+                            } close buf_free(take sink)
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close buf_free(take b)
+        }
+    }
+    match buf_new(16) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(z0) => {
+            with var zb = z0 {
+                if is_ok(buf_append_slice(inout zb, str_slice("abc"))) {
+                    match drain_buf_with(inout zb, |_| => ok(0)) {
+                        ok(_) => {
+                            expect(false)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read ExportError.ShortWriteStall))
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close buf_free(take zb)
+        }
+    }
+    handle Files with MockFiles {
+        match Sdf.new_builder() {
+            err(_) => {
+                expect(sim_is_active())
+            }
+            ok(sb0) => {
+                with var sb = sb0 {
+                    let mat = Sdf.default_material()
+                    if is_ok(Sdf.begin_group(inout sb, "ball", -1, "", Geometry.vec3_zero(), Geometry.quat_identity())) {
+                        match Sdf.sphere(inout sb, "ball/core", true, 1.0, mat) {
+                            err(_) => {
+                                expect(sim_is_active())
+                            }
+                            ok(sp) => {
+                                if is_ok(Sdf.set_group_root(inout sb, 0, sp)) {
+                                    match Sdf.compile_model(read sb) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(mdl0) => {
+                                            with mdl = mdl0 {
+                                                match load_or_extract_cached("/cache", read mdl, GRID_SIM, 4, true) {
+                                                    err(e) => {
+                                                        expect(sim_is_active())
+                                                        expect(Eq.eq(read e, read ExportError.Oom) or Eq.eq(read e, read ExportError.Io))
+                                                    }
+                                                    ok(r1_0) => {
+                                                        with r1 = r1_0 {
+                                                            expect(not r1.cache_hit)
+                                                            match export_obj_file("/out.obj", read r1.model) {
+                                                                err(e) => {
+                                                                    expect(sim_is_active())
+                                                                    expect(Eq.eq(read e, read ExportError.Oom) or Eq.eq(read e, read ExportError.Io))
+                                                                }
+                                                                ok(st) => {
+                                                                    expect(st.bytes_written > 100)
+                                                                    expect_eq(st.groups, 1)
+                                                                    expect_eq(st.verts, Mesher.extracted_vert_count(read r1.model))
+                                                                    expect_eq(st.tris, Mesher.extracted_tri_count(read r1.model))
+                                                                }
+                                                            }
+                                                            match load_or_extract_cached("/cache", read mdl, GRID_SIM, 1, true) {
+                                                                err(e) => {
+                                                                    expect(sim_is_active())
+                                                                    expect(Eq.eq(read e, read ExportError.Oom) or Eq.eq(read e, read ExportError.Io))
+                                                                }
+                                                                ok(r2_0) => {
+                                                                    with r2 = r2_0 {
+                                                                        if not sim_is_active() {
+                                                                            expect(r2.cache_hit)
+                                                                        }
+                                                                        expect_eq(Mesher.extracted_vert_count(read r1.model), Mesher.extracted_vert_count(read r2.model))
+                                                                        expect_eq(Mesher.extracted_tri_count(read r1.model), Mesher.extracted_tri_count(read r2.model))
+                                                                        match Mesher.extracted_mesh_sha256(read r1.model) {
+                                                                            err(_) => {
+                                                                                expect(sim_is_active())
+                                                                            }
+                                                                            ok(s1) => {
+                                                                                match Mesher.extracted_mesh_sha256(read r2.model) {
+                                                                                    err(_) => {
+                                                                                        expect(sim_is_active())
+                                                                                    }
+                                                                                    ok(s2) => {
+                                                                                        expect(bytes_eq(read s1, read s2))
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    } close free_cached_extract(take r2)
+                                                                }
+                                                            }
+                                                            match Sdf.model_recipe_sha256(read mdl) {
+                                                                err(_) => {
+                                                                    expect(sim_is_active())
+                                                                }
+                                                                ok(rsha) => {
+                                                                    match decode_cache_bytes("corrupt-short-blob", read rsha, GRID_SIM) {
+                                                                        ok(em) => {
+                                                                            Mesher.free_extracted_model(take em)
+                                                                            expect(false)
+                                                                        }
+                                                                        err(ce) => {
+                                                                            expect(Eq.eq(read ce, read ExportError.CorruptCache))
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        } close free_cached_extract(take r1)
+                                                    }
+                                                }
+                                            } close Sdf.free_model(take mdl)
+                                        }
+                                    }
+                                } else {
+                                    expect(sim_is_active())
+                                }
+                            }
+                        }
+                    } else {
+                        expect(sim_is_active())
+                    }
+                } close Sdf.free_builder(take sb)
+            }
+        }
+    }
+}

@@ -1,0 +1,301 @@
+module Picking
+
+import Geometry
+import Ecs
+import Sdf
+import Mesher
+import Scene
+import std.Math
+
+pub const PICK_DEPTH_EPS: Float64 = 1.0e-9
+pub const PICK_DET_EPS: Float64 = 1.0e-12
+
+derive(Eq)
+pub enum PickError {
+    Oom,
+    NonFinite,
+    InvalidGroup
+}
+
+derive(Eq)
+pub value struct Ray {
+    origin: Vec3,
+    dir: Vec3
+}
+
+pub struct PickInstance {
+    entity_key: Bytes,
+    entity_id: EntityId,
+    group_index: Int,
+    world_mat: Mat4
+}
+
+pub struct PickResult {
+    hit: Bool,
+    mode: Bytes,
+    entity: Bytes,
+    entity_id: EntityId,
+    part_group_id: Int,
+    part_path: Bytes,
+    seam_runner_up: Bytes,
+    tri_index: Int,
+    t: Float64,
+    world_pos: Vec3,
+    local_pos: Vec3,
+    world_normal: Vec3,
+    barycentric: Vec3
+}
+
+pub fn camera_ray(cam: SceneCamera, uv_x: Float64, uv_y: Float64, aspect: Float64) -> Result(Ray, PickError) {
+    let ux = try map_err(Geometry.check_finite(uv_x), |_| => PickError.NonFinite)
+    let uy = try map_err(Geometry.check_finite(uv_y), |_| => PickError.NonFinite)
+    let asp = try map_err(Geometry.check_finite(aspect), |_| => PickError.NonFinite)
+    if asp <= 1.0e-9 {
+        return err(PickError.NonFinite)
+    }
+    let ndc_x = 2.0 * ux - 1.0
+    let ndc_y = 1.0 - 2.0 * uy
+    let fwd = Geometry.safe_norm3(Geometry.vec3_sub(cam.look_at, cam.pos), Geometry.vec3(0.0, 0.0, -1.0))
+    let right = Geometry.safe_norm3(Geometry.vec3_cross(fwd, cam.up), Geometry.vec3(1.0, 0.0, 0.0))
+    let up_v = Geometry.safe_norm3(Geometry.vec3_cross(right, fwd), Geometry.vec3(0.0, 1.0, 0.0))
+    if cam.projection == PROJ_ORTHOGRAPHIC {
+        let hh = 0.5 * cam.ortho_height
+        let hw = hh * asp
+        let off = Geometry.vec3_add(Geometry.vec3_scale(right, ndc_x * hw), Geometry.vec3_scale(up_v, ndc_y * hh))
+        return ok(Ray { origin: Geometry.vec3_add(cam.pos, off), dir: fwd })
+    }
+    let half_rad = 0.5 * cam.fov_y_deg * ((HALF_PI * 2.0) / 180.0)
+    let c_hr = Math.cos(half_rad)
+    var hh = 1.0
+    if float_abs(c_hr) > 1.0e-9 {
+        hh = Math.sin(half_rad) / c_hr
+    }
+    let hw = hh * asp
+    let d0 = Geometry.vec3_add(fwd, Geometry.vec3_add(Geometry.vec3_scale(right, ndc_x * hw), Geometry.vec3_scale(up_v, ndc_y * hh)))
+    return ok(Ray { origin: cam.pos, dir: Geometry.safe_norm3(d0, fwd) })
+}
+
+pub fn make_rest_instances(model: read ExtractedModel, entity_key: read Bytes, entity_id: EntityId) -> Result(List(PickInstance), PickError) {
+    let gn = Mesher.extracted_group_count(read model)
+    var out = try map_err(list_new(PickInstance, gn +% 1), |_| => PickError.Oom)
+    for gi in 0 .. gn {
+        match Mesher.extracted_group_at(read model, gi) {
+            err(_) => {
+                list_free(take out)
+                return err(PickError.InvalidGroup)
+            }
+            ok(g) => {
+                match bytes_clone(read entity_key) {
+                    err(_) => {
+                        list_free(take out)
+                        return err(PickError.Oom)
+                    }
+                    ok(kc) => {
+                        let wm = Geometry.mat4_from_trs(g.offset, g.rot, Geometry.vec3(1.0, 1.0, 1.0))
+                        let inst = PickInstance { entity_key: kc, entity_id: entity_id, group_index: gi, world_mat: wm }
+                        if not is_ok(list_push(inout out, inst)) {
+                            list_free(take out)
+                            return err(PickError.Oom)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ok(out)
+}
+
+fn tie_breaks_before(slot_a: Int, gen_a: Int, grp_a: Int, tri_a: Int, slot_b: Int, gen_b: Int, grp_b: Int, tri_b: Int) -> Bool {
+    if slot_a != slot_b {
+        return slot_a < slot_b
+    }
+    if gen_a != gen_b {
+        return gen_a < gen_b
+    }
+    if grp_a != grp_b {
+        return grp_a < grp_b
+    }
+    return tri_a < tri_b
+}
+
+pub fn pick_model(model: read ExtractedModel, instances: read List(PickInstance), ray: Ray, t_min: Float64, t_max: Float64) -> Result(PickResult, PickError) {
+    let orig = try map_err(Geometry.vec3_check_finite(ray.origin), |_| => PickError.NonFinite)
+    let d_in = try map_err(Geometry.vec3_check_finite(ray.dir), |_| => PickError.NonFinite)
+    let lo = try map_err(Geometry.check_finite(t_min), |_| => PickError.NonFinite)
+    let hi = try map_err(Geometry.check_finite(t_max), |_| => PickError.NonFinite)
+    if Geometry.vec3_len_sq(d_in) <= EPSILON_LEN_SQ or hi < lo {
+        return err(PickError.NonFinite)
+    }
+    let dir = Geometry.safe_norm3(d_in, Geometry.vec3(0.0, 0.0, -1.0))
+    let in_count = list_len(read instances)
+    var has_hit = false
+    var best_t = hi
+    var best_slot = 0
+    var best_gen = 0
+    var best_grp = 0
+    var best_tri = 0
+    var best_pid = 0
+    var best_ru = 0
+    var best_inst_idx = 0
+    var best_wpos = Geometry.vec3_zero()
+    var best_lpos = Geometry.vec3_zero()
+    var best_wnorm = Geometry.vec3_zero()
+    var best_bary = Geometry.vec3_zero()
+    for ii in 0 .. in_count {
+        let inst = try map_err(list_get(read instances, ii), |_| => PickError.Oom)
+        let g = try map_err(Mesher.extracted_group_at(read model, inst.group_index), |_| => PickError.InvalidGroup)
+        let tend = g.tri_start +% g.tri_count
+        for ti in g.tri_start .. tend {
+            let tri = try map_err(Mesher.extracted_tri_at(read model, ti), |_| => PickError.InvalidGroup)
+            let va = try map_err(Mesher.extracted_vert_at(read model, tri.a), |_| => PickError.InvalidGroup)
+            let vb = try map_err(Mesher.extracted_vert_at(read model, tri.b), |_| => PickError.InvalidGroup)
+            let vc = try map_err(Mesher.extracted_vert_at(read model, tri.c), |_| => PickError.InvalidGroup)
+            let wa = Geometry.mat4_transform_point(read inst.world_mat, va.pos)
+            let wb = Geometry.mat4_transform_point(read inst.world_mat, vb.pos)
+            let wc = Geometry.mat4_transform_point(read inst.world_mat, vc.pos)
+            let e1 = Geometry.vec3_sub(wb, wa)
+            let e2 = Geometry.vec3_sub(wc, wa)
+            let pvec = Geometry.vec3_cross(dir, e2)
+            let det = Geometry.vec3_dot(e1, pvec)
+            if float_abs(det) >= PICK_DET_EPS {
+                let inv_det = 1.0 / det
+                let tvec = Geometry.vec3_sub(orig, wa)
+                let u = Geometry.vec3_dot(tvec, pvec) * inv_det
+                if u >= -1.0e-9 and u <= 1.0 + 1.0e-9 {
+                    let qvec = Geometry.vec3_cross(tvec, e1)
+                    let v = Geometry.vec3_dot(dir, qvec) * inv_det
+                    if v >= -1.0e-9 and (u + v) <= 1.0 + 1.0e-9 {
+                        let t = Geometry.vec3_dot(e2, qvec) * inv_det
+                        if t >= lo and t <= hi {
+                            let local_ti = ti -% g.tri_start
+                            let cand_slot = inst.entity_id.slot
+                            let cand_gen = inst.entity_id.gen
+                            let cand_grp = g.group_id
+                            var wins = false
+                            if not has_hit {
+                                wins = true
+                            } else if t < best_t - PICK_DEPTH_EPS {
+                                wins = true
+                            } else if float_abs(t - best_t) <= PICK_DEPTH_EPS {
+                                wins = tie_breaks_before(cand_slot, cand_gen, cand_grp, local_ti, best_slot, best_gen, best_grp, best_tri)
+                            }
+                            if wins {
+                                has_hit = true
+                                best_t = Geometry.canon_f64(t)
+                                best_slot = cand_slot
+                                best_gen = cand_gen
+                                best_grp = cand_grp
+                                best_tri = local_ti
+                                best_pid = tri.part_id
+                                best_ru = tri.seam_runner_up
+                                best_inst_idx = ii
+                                let bu = Math.clamp(u, 0.0, 1.0)
+                                let bv = Math.clamp(v, 0.0, 1.0)
+                                let bw = Math.clamp(1.0 - bu - bv, 0.0, 1.0)
+                                best_bary = Geometry.vec3(bw, bu, bv)
+                                best_wpos = Geometry.vec3_add(orig, Geometry.vec3_scale(dir, best_t))
+                                best_lpos = Geometry.vec3_add(
+                                    Geometry.vec3_scale(va.pos, bw),
+                                    Geometry.vec3_add(Geometry.vec3_scale(vb.pos, bu), Geometry.vec3_scale(vc.pos, bv))
+                                )
+                                best_wnorm = Geometry.safe_norm3(Geometry.vec3_cross(e1, e2), Geometry.vec3(0.0, 1.0, 0.0))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if not has_hit {
+        return ok(PickResult { hit: false, mode: "view", entity: "", entity_id: EntityId { slot: 0, gen: 0 }, part_group_id: -1, part_path: "", seam_runner_up: "", tri_index: -1, t: 0.0, world_pos: Geometry.vec3_zero(), local_pos: Geometry.vec3_zero(), world_normal: Geometry.vec3_zero(), barycentric: Geometry.vec3_zero() })
+    }
+    let win_inst = try map_err(list_get(read instances, best_inst_idx), |_| => PickError.Oom)
+    let ent_name = try map_err(bytes_clone(read win_inst.entity_key), |_| => PickError.Oom)
+    var ppath = ""
+    if best_pid > 0 and best_pid < Mesher.extracted_part_count(read model) {
+        ppath = try map_err(Mesher.extracted_part_path(read model, best_pid), |_| => PickError.Oom)
+    }
+    var ru_path = ""
+    if best_ru > 0 and best_ru < Mesher.extracted_part_count(read model) {
+        ru_path = try map_err(Mesher.extracted_part_path(read model, best_ru), |_| => PickError.Oom)
+    }
+    return ok(PickResult { hit: true, mode: "scene", entity: ent_name, entity_id: win_inst.entity_id, part_group_id: best_grp, part_path: ppath, seam_runner_up: ru_path, tri_index: best_tri, t: best_t, world_pos: best_wpos, local_pos: best_lpos, world_normal: best_wnorm, barycentric: best_bary })
+}
+
+test "picking carved arch underside intersect seam and background miss" {
+    with var b = try map_err(Sdf.new_builder(), |_| => 1) {
+        let g0 = try map_err(Sdf.begin_group(inout b, "arch", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 2)
+        let m = Sdf.default_material()
+        let base = try map_err(Sdf.rounded_box(inout b, "arch/body", true, 2.0, 1.2, 1.0, 0.1, m), |_| => 3)
+        let cut0 = try map_err(Sdf.cylinder(inout b, "", false, 0.75, 1.5, m), |_| => 4)
+        let cut1 = try map_err(Sdf.rotate(inout b, cut0, Geometry.quat_from_axis_angle(Geometry.vec3(1.0, 0.0, 0.0), HALF_PI)), |_| => 5)
+        let cut2 = try map_err(Sdf.translate(inout b, cut1, Geometry.vec3(0.0, -0.5, 0.0)), |_| => 6)
+        let carved = try map_err(Sdf.op_subtract(inout b, base, cut2), |_| => 7)
+        let cap0 = try map_err(Sdf.rounded_box(inout b, "arch/keystone", true, 0.5, 0.4, 0.6, 0.05, m), |_| => 8)
+        let cap = try map_err(Sdf.on_top_of(inout b, cap0, carved, 0.0), |_| => 9)
+        let root = try map_err(Sdf.op_smooth_union(inout b, carved, cap, 0.25), |_| => 10)
+        try map_err(Sdf.set_group_root(inout b, g0, root), |_| => 11)
+        with mdl = try map_err(Sdf.compile_model(read b), |_| => 12) {
+            with mesh = try map_err(Mesher.extract_model(read mdl, GRID_SIM, 4), |_| => 13) {
+                let eid = EntityId { slot: 3, gen: 1 }
+                with insts = try map_err(make_rest_instances(read mesh, "stone_arch", eid), |_| => 14) {
+                    let ray_under = Ray { origin: Geometry.vec3(0.0, -0.5, 0.0), dir: Geometry.vec3(0.0, 1.0, 0.0) }
+                    let r_under = try map_err(pick_model(read mesh, read insts, ray_under, 0.01, 20.0), |_| => 15)
+                    expect(r_under.hit)
+                    expect(bytes_eq(read r_under.mode, "scene"))
+                    expect(bytes_eq(read r_under.part_path, "arch/body"))
+                    let ray_seam = Ray { origin: Geometry.vec3(0.0, 1.2, 5.0), dir: Geometry.vec3(0.0, 0.0, -1.0) }
+                    let r_seam = try map_err(pick_model(read mesh, read insts, ray_seam, 0.01, 20.0), |_| => 16)
+                    expect(r_seam.hit)
+                    expect(bytes_len(read r_seam.part_path) > 0)
+                    expect(bytes_len(read r_seam.seam_runner_up) > 0)
+                    let ray_miss = Ray { origin: Geometry.vec3(10.0, 10.0, 10.0), dir: Geometry.vec3(0.0, 0.0, -1.0) }
+                    let r_miss = try map_err(pick_model(read mesh, read insts, ray_miss, 0.01, 20.0), |_| => 17)
+                    expect(not r_miss.hit)
+                    expect(bytes_eq(read r_miss.mode, "view"))
+                } close list_free(take insts)
+            } close Mesher.free_extracted_model(take mesh)
+        } close Sdf.free_model(take mdl)
+    } close Sdf.free_builder(take b)
+}
+
+test "picking intersect boundary and equal-depth tie-breaking across reversed order" {
+    with var b = try map_err(Sdf.new_builder(), |_| => 1) {
+        let g0 = try map_err(Sdf.begin_group(inout b, "inter", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 2)
+        let m = Sdf.default_material()
+        let sa = try map_err(Sdf.sphere(inout b, "part/a", true, 1.2, m), |_| => 3)
+        let sb0 = try map_err(Sdf.sphere(inout b, "part/b", true, 1.2, m), |_| => 4)
+        let sb = try map_err(Sdf.translate(inout b, sb0, Geometry.vec3(0.8, 0.0, 0.0)), |_| => 5)
+        let root = try map_err(Sdf.op_intersect(inout b, sa, sb), |_| => 6)
+        try map_err(Sdf.set_group_root(inout b, g0, root), |_| => 7)
+        with mdl = try map_err(Sdf.compile_model(read b), |_| => 8) {
+            with mesh = try map_err(Mesher.extract_model(read mdl, GRID_SIM, 4), |_| => 9) {
+                let id_a = EntityId { slot: 1, gen: 1 }
+                let id_b = EntityId { slot: 2, gen: 1 }
+                let id_mat = Geometry.mat4_identity()
+                with var fwd = try map_err(list_new(PickInstance, 2), |_| => 10) {
+                    _ = try map_err(list_push(inout fwd, PickInstance { entity_key: "first", entity_id: id_a, group_index: 0, world_mat: id_mat }), |_| => 11)
+                    _ = try map_err(list_push(inout fwd, PickInstance { entity_key: "second", entity_id: id_b, group_index: 0, world_mat: id_mat }), |_| => 12)
+                    with var rev = try map_err(list_new(PickInstance, 2), |_| => 13) {
+                        _ = try map_err(list_push(inout rev, PickInstance { entity_key: "second", entity_id: id_b, group_index: 0, world_mat: id_mat }), |_| => 14)
+                        _ = try map_err(list_push(inout rev, PickInstance { entity_key: "first", entity_id: id_a, group_index: 0, world_mat: id_mat }), |_| => 15)
+                        let ray = Ray { origin: Geometry.vec3(4.0, 0.0, 0.0), dir: Geometry.vec3(-1.0, 0.0, 0.0) }
+                        let r_fwd = try map_err(pick_model(read mesh, read fwd, ray, 0.01, 20.0), |_| => 16)
+                        let r_rev = try map_err(pick_model(read mesh, read rev, ray, 0.01, 20.0), |_| => 17)
+                        expect(r_fwd.hit and r_rev.hit)
+                        expect(bytes_eq(read r_fwd.entity, "first"))
+                        expect(bytes_eq(read r_rev.entity, "first"))
+                        expect(bytes_eq(read r_fwd.part_path, "part/a"))
+                        expect(bytes_eq(read r_rev.part_path, "part/a"))
+                        expect_eq(r_fwd.tri_index, r_rev.tri_index)
+                        let cam = SceneCamera { projection: PROJ_PERSPECTIVE, pos: Geometry.vec3(4.0, 0.0, 0.0), look_at: Geometry.vec3(0.0, 0.0, 0.0), up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 50.0, ortho_height: 4.0, near: 0.1, far: 100.0 }
+                        let cray = try map_err(camera_ray(cam, 0.5, 0.5, 1.5), |_| => 18)
+                        let r_cam = try map_err(pick_model(read mesh, read fwd, cray, 0.01, 20.0), |_| => 19)
+                        expect(r_cam.hit)
+                        expect(bytes_eq(read r_cam.part_path, "part/a"))
+                    } close list_free(take rev)
+                } close list_free(take fwd)
+            } close Mesher.free_extracted_model(take mesh)
+        } close Sdf.free_model(take mdl)
+    } close Sdf.free_builder(take b)
+}
