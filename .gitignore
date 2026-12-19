@@ -2,3 +2,5 @@
 .DS_Store
 .mist/
 /tmp/
+__pycache__/
+*.pyc
