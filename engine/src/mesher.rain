@@ -1,0 +1,2567 @@
+module Mesher
+
+import Geometry
+import Sdf
+import std.Crypto
+import std.Math
+import std.Sort
+
+pub const MESHER_REV: Int = 1
+pub const MESHER_WORKERS: Int = 4
+pub const GRID_SIM: Int = 16
+pub const GRID_PREVIEW: Int = 64
+pub const GRID_HIGH: Int = 96
+pub const MAX_GRID_DIM: Int = 128
+pub const MAX_MESH_VERTS: Int = 262144
+pub const MAX_MESH_TRIS: Int = 524288
+pub const CREASE_COS_45: Float64 = 0.7071067811865476
+
+derive(Eq)
+pub enum MeshError {
+    Oom,
+    InvalidResolution,
+    EmptyMesh,
+    UnderResolved,
+    NonManifold,
+    NonFinite,
+    DegenerateTriangle,
+    BudgetExceeded,
+    UnknownIndex
+}
+
+wire(le) struct SlabHeaderWire {
+    vert_count: i64,
+    tri_count: i64
+}
+
+wire(le) struct SlabVertWire {
+    vkey: i64,
+    xb: i64,
+    yb: i64,
+    zb: i64
+}
+
+wire(le) struct SlabTriWire {
+    ka: i64,
+    kb: i64,
+    kc: i64
+}
+
+struct SlabOut {
+    err_code: Int,
+    data: Bytes
+}
+
+value struct GridDomain {
+    origin: Vec3,
+    h: Float64,
+    nx: Int,
+    ny: Int,
+    nz: Int
+}
+
+value struct SlabJob {
+    root: Int,
+    dom: GridDomain,
+    z0: Int,
+    z1: Int
+}
+
+value struct CellComps {
+    e0: Int,
+    e1: Int,
+    e2: Int,
+    e3: Int,
+    e4: Int,
+    e5: Int,
+    e6: Int,
+    e7: Int,
+    e8: Int,
+    e9: Int,
+    e10: Int,
+    e11: Int,
+    count: Int
+}
+
+value struct TopoVertEntry {
+    vkey: Int,
+    pos: Vec3
+}
+
+value struct TopoTri {
+    a: Int,
+    b: Int,
+    c: Int
+}
+
+value struct HalfEdgeRec {
+    key: Int,
+    u: Int,
+    v: Int,
+    next_v: Int
+}
+
+value struct TriMeta {
+    normal: Vec3,
+    part_id: u16,
+    seam_runner_up: u16,
+    mat: SdfMaterial
+}
+
+derive(Eq)
+pub value struct DisplayVertex {
+    pos: Vec3,
+    normal: Vec3,
+    color: Color,
+    part_id: u16,
+    flat_shaded: Bool
+}
+
+derive(Eq)
+pub value struct DisplayTri {
+    a: u32,
+    b: u32,
+    c: u32,
+    part_id: u16,
+    seam_runner_up: u16
+}
+
+pub struct GroupMeshSpan {
+    group_id: u16,
+    parent_group_id: Int,
+    name: Bytes,
+    offset: Vec3,
+    rot: Quat,
+    vert_start: Int,
+    vert_count: Int,
+    tri_start: Int,
+    tri_count: Int,
+    bounds: Aabb
+}
+
+pub linear struct ExtractedModel {
+    groups: List(GroupMeshSpan),
+    part_paths: List(Bytes),
+    verts: List(DisplayVertex),
+    tris: List(DisplayTri),
+    recipe_sha256: Bytes,
+    mesh_sha256: Bytes,
+    grid_res: Int,
+    total_topo_verts: Int,
+    total_topo_tris: Int
+}
+
+pub fn free_extracted_model(m: take ExtractedModel) -> Unit {
+    let ExtractedModel { groups: gs, part_paths: pp, verts: vs, tris: ts, recipe_sha256: _, mesh_sha256: _, grid_res: _, total_topo_verts: _, total_topo_tris: _ } = m
+    list_free(take ts)
+    list_free(take vs)
+    list_free(take pp)
+    list_free(take gs)
+}
+
+pub fn extracted_from_parts(groups: take List(GroupMeshSpan), part_paths: take List(Bytes), verts: take List(DisplayVertex), tris: take List(DisplayTri), recipe_sha256: Bytes, mesh_sha256: Bytes, grid_res: Int, total_topo_verts: Int, total_topo_tris: Int) -> ExtractedModel {
+    return ExtractedModel { groups: groups, part_paths: part_paths, verts: verts, tris: tris, recipe_sha256: recipe_sha256, mesh_sha256: mesh_sha256, grid_res: grid_res, total_topo_verts: total_topo_verts, total_topo_tris: total_topo_tris }
+}
+
+pub fn extracted_group_count(m: read ExtractedModel) -> Int {
+    return list_len(read m.groups)
+}
+
+pub fn extracted_group_at(m: read ExtractedModel, idx: Int) -> Result(GroupMeshSpan, MeshError) {
+    return map_err(list_get(read m.groups, idx), |_| => MeshError.UnknownIndex)
+}
+
+pub fn extracted_part_count(m: read ExtractedModel) -> Int {
+    return list_len(read m.part_paths)
+}
+
+pub fn extracted_part_path(m: read ExtractedModel, part_id: Int) -> Result(Bytes, MeshError) {
+    let p = try map_err(list_get(read m.part_paths, part_id), |_| => MeshError.UnknownIndex)
+    return map_err(bytes_clone(read p), |_| => MeshError.Oom)
+}
+
+pub fn extracted_vert_count(m: read ExtractedModel) -> Int {
+    return list_len(read m.verts)
+}
+
+pub fn extracted_vert_at(m: read ExtractedModel, idx: Int) -> Result(DisplayVertex, MeshError) {
+    return map_err(list_get(read m.verts, idx), |_| => MeshError.UnknownIndex)
+}
+
+pub fn extracted_tri_count(m: read ExtractedModel) -> Int {
+    return list_len(read m.tris)
+}
+
+pub fn extracted_tri_at(m: read ExtractedModel, idx: Int) -> Result(DisplayTri, MeshError) {
+    return map_err(list_get(read m.tris, idx), |_| => MeshError.UnknownIndex)
+}
+
+pub fn extracted_recipe_sha256(m: read ExtractedModel) -> Result(Bytes, MeshError) {
+    return map_err(bytes_clone(read m.recipe_sha256), |_| => MeshError.Oom)
+}
+
+pub fn extracted_mesh_sha256(m: read ExtractedModel) -> Result(Bytes, MeshError) {
+    return map_err(bytes_clone(read m.mesh_sha256), |_| => MeshError.Oom)
+}
+
+pub fn extracted_grid_res(m: read ExtractedModel) -> Int {
+    return m.grid_res
+}
+
+pub fn extracted_total_topo_verts(m: read ExtractedModel) -> Int {
+    return m.total_topo_verts
+}
+
+pub fn extracted_total_topo_tris(m: read ExtractedModel) -> Int {
+    return m.total_topo_tris
+}
+
+pub fn extracted_rest_bounds(m: read ExtractedModel) -> Result(Aabb, MeshError) {
+    let gn = list_len(read m.groups)
+    var has_any = false
+    var bmin = Geometry.vec3_zero()
+    var bmax = Geometry.vec3_zero()
+    for gi in 0 .. gn {
+        let g = try map_err(list_get(read m.groups, gi), |_| => MeshError.UnknownIndex)
+        let vend = g.vert_start +% g.vert_count
+        for vi in g.vert_start .. vend {
+            let dv = try map_err(list_get(read m.verts, vi), |_| => MeshError.UnknownIndex)
+            let wp = Geometry.vec3_add(g.offset, Geometry.quat_rotate_vec3(g.rot, dv.pos))
+            if not has_any {
+                bmin = wp
+                bmax = wp
+                has_any = true
+            } else {
+                bmin = Geometry.vec3_min(bmin, wp)
+                bmax = Geometry.vec3_max(bmax, wp)
+            }
+        }
+    }
+    if not has_any {
+        return err(MeshError.EmptyMesh)
+    }
+    return ok(Aabb { min: bmin, max: bmax })
+}
+
+fn pack_vkey(z: Int, y: Int, x: Int, kind: Int, sub: Int) -> Int {
+    return (z << 24) | (y << 16) | (x << 8) | (kind << 3) | sub
+}
+
+fn bit_is_set(mask: Int, bit: Int) -> Bool {
+    return ((mask >> bit) & 1) != 0
+}
+
+fn grid_pt(dom: GridDomain, x: Int, y: Int, z: Int) -> Vec3 {
+    return Geometry.vec3(
+        dom.origin.x + int_to_float(x) * dom.h,
+        dom.origin.y + int_to_float(y) * dom.h,
+        dom.origin.z + int_to_float(z) * dom.h
+    )
+}
+
+fn edge_c0(e: Int) -> Int {
+    if e == 0 {
+        return 0
+    }
+    if e == 1 {
+        return 2
+    }
+    if e == 2 {
+        return 4
+    }
+    if e == 3 {
+        return 6
+    }
+    if e == 4 {
+        return 0
+    }
+    if e == 5 {
+        return 1
+    }
+    if e == 6 {
+        return 4
+    }
+    if e == 7 {
+        return 5
+    }
+    if e == 8 {
+        return 0
+    }
+    if e == 9 {
+        return 1
+    }
+    if e == 10 {
+        return 2
+    }
+    return 3
+}
+
+fn edge_c1(e: Int) -> Int {
+    if e == 0 {
+        return 1
+    }
+    if e == 1 {
+        return 3
+    }
+    if e == 2 {
+        return 5
+    }
+    if e == 3 {
+        return 7
+    }
+    if e == 4 {
+        return 2
+    }
+    if e == 5 {
+        return 3
+    }
+    if e == 6 {
+        return 6
+    }
+    if e == 7 {
+        return 7
+    }
+    if e == 8 {
+        return 4
+    }
+    if e == 9 {
+        return 5
+    }
+    if e == 10 {
+        return 6
+    }
+    return 7
+}
+
+fn uf_find12(p: inout List(Int), x0: Int) -> Int {
+    var x = x0
+    for it in 0 .. 12 {
+        let px = unwrap_or(list_get(read p, x), x)
+        if px == x {
+            return x
+        }
+        x = px
+    }
+    return x
+}
+
+fn uf_union12(p: inout List(Int), a: Int, b: Int) -> Unit {
+    let ra = uf_find12(inout p, a)
+    let rb = uf_find12(inout p, b)
+    if ra != rb {
+        if ra < rb {
+            _ = list_set(inout p, rb, ra)
+        } else {
+            _ = list_set(inout p, ra, rb)
+        }
+    }
+}
+
+fn apply_face_pairing(p: inout List(Int), mask: Int, c0: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Unit {
+    let a0 = bit_is_set(mask, edge_c0(e0)) != bit_is_set(mask, edge_c1(e0))
+    let a1 = bit_is_set(mask, edge_c0(e1)) != bit_is_set(mask, edge_c1(e1))
+    let a2 = bit_is_set(mask, edge_c0(e2)) != bit_is_set(mask, edge_c1(e2))
+    let a3 = bit_is_set(mask, edge_c0(e3)) != bit_is_set(mask, edge_c1(e3))
+    var cnt = 0
+    var f0 = -1
+    var f1 = -1
+    if a0 {
+        cnt = cnt +% 1
+        f0 = e0
+    }
+    if a1 {
+        cnt = cnt +% 1
+        if f0 < 0 {
+            f0 = e1
+        } else {
+            f1 = e1
+        }
+    }
+    if a2 {
+        cnt = cnt +% 1
+        if f0 < 0 {
+            f0 = e2
+        } else {
+            f1 = e2
+        }
+    }
+    if a3 {
+        cnt = cnt +% 1
+        if f0 < 0 {
+            f0 = e3
+        } else {
+            f1 = e3
+        }
+    }
+    if cnt == 2 {
+        uf_union12(inout p, f0, f1)
+    } else if cnt == 4 {
+        if not bit_is_set(mask, c0) {
+            uf_union12(inout p, e3, e0)
+            uf_union12(inout p, e1, e2)
+        } else {
+            uf_union12(inout p, e0, e1)
+            uf_union12(inout p, e2, e3)
+        }
+    }
+}
+
+fn cell_comp_get(cc: CellComps, e: Int) -> Int {
+    if e == 0 {
+        return cc.e0
+    }
+    if e == 1 {
+        return cc.e1
+    }
+    if e == 2 {
+        return cc.e2
+    }
+    if e == 3 {
+        return cc.e3
+    }
+    if e == 4 {
+        return cc.e4
+    }
+    if e == 5 {
+        return cc.e5
+    }
+    if e == 6 {
+        return cc.e6
+    }
+    if e == 7 {
+        return cc.e7
+    }
+    if e == 8 {
+        return cc.e8
+    }
+    if e == 9 {
+        return cc.e9
+    }
+    if e == 10 {
+        return cc.e10
+    }
+    return cc.e11
+}
+
+fn compute_cell_comps(mask: Int, p: inout List(Int), rmap: inout List(Int)) -> CellComps {
+    for i in 0 .. 12 {
+        _ = list_set(inout p, i, i)
+        _ = list_set(inout rmap, i, -1)
+    }
+    apply_face_pairing(inout p, mask, 0, 0, 5, 1, 4)
+    apply_face_pairing(inout p, mask, 4, 2, 7, 3, 6)
+    apply_face_pairing(inout p, mask, 0, 8, 6, 10, 4)
+    apply_face_pairing(inout p, mask, 1, 9, 7, 11, 5)
+    apply_face_pairing(inout p, mask, 0, 0, 9, 2, 8)
+    apply_face_pairing(inout p, mask, 2, 1, 11, 3, 10)
+    var next_c = 0
+    var c0 = -1
+    var c1 = -1
+    var c2 = -1
+    var c3 = -1
+    var c4 = -1
+    var c5 = -1
+    var c6 = -1
+    var c7 = -1
+    var c8 = -1
+    var c9 = -1
+    var c10 = -1
+    var c11 = -1
+    for e in 0 .. 12 {
+        if bit_is_set(mask, edge_c0(e)) != bit_is_set(mask, edge_c1(e)) {
+            let rt = uf_find12(inout p, e)
+            var cid = unwrap_or(list_get(read rmap, rt), -1)
+            if cid < 0 {
+                cid = next_c
+                next_c = next_c +% 1
+                _ = list_set(inout rmap, rt, cid)
+            }
+            if e == 0 {
+                c0 = cid
+            }
+            else if e == 1 {
+                c1 = cid
+            }
+            else if e == 2 {
+                c2 = cid
+            }
+            else if e == 3 {
+                c3 = cid
+            }
+            else if e == 4 {
+                c4 = cid
+            }
+            else if e == 5 {
+                c5 = cid
+            }
+            else if e == 6 {
+                c6 = cid
+            }
+            else if e == 7 {
+                c7 = cid
+            }
+            else if e == 8 {
+                c8 = cid
+            }
+            else if e == 9 {
+                c9 = cid
+            }
+            else if e == 10 {
+                c10 = cid
+            }
+            else {
+                c11 = cid
+            }
+        }
+    }
+    return CellComps { e0: c0, e1: c1, e2: c2, e3: c3, e4: c4, e5: c5, e6: c6, e7: c7, e8: c8, e9: c9, e10: c10, e11: c11, count: next_c }
+}
+
+fn crossing_t(f0: Float64, f1: Float64) -> Float64 {
+    let denom = f0 - f1
+    if float_abs(denom) <= 1.0e-18 {
+        return 0.5
+    }
+    return Math.clamp(f0 / denom, 0.05, 0.95)
+}
+
+fn corner_local_pos(c: Int) -> Vec3 {
+    var x = 0.0
+    var y = 0.0
+    var z = 0.0
+    if (c & 1) != 0 {
+        x = 1.0
+    }
+    if (c & 2) != 0 {
+        y = 1.0
+    }
+    if (c & 4) != 0 {
+        z = 1.0
+    }
+    return Geometry.vec3(x, y, z)
+}
+
+fn eval_sdf_grad(nodes: read List(SdfNode), root: Int, p: Vec3, eps: Float64) -> Vec3 {
+    let gx = Sdf.eval_dist(read nodes, root, Geometry.vec3(p.x + eps, p.y, p.z)) - Sdf.eval_dist(read nodes, root, Geometry.vec3(p.x - eps, p.y, p.z))
+    let gy = Sdf.eval_dist(read nodes, root, Geometry.vec3(p.x, p.y + eps, p.z)) - Sdf.eval_dist(read nodes, root, Geometry.vec3(p.x, p.y - eps, p.z))
+    let gz = Sdf.eval_dist(read nodes, root, Geometry.vec3(p.x, p.y, p.z + eps)) - Sdf.eval_dist(read nodes, root, Geometry.vec3(p.x, p.y, p.z - eps))
+    let inv = 0.5 / eps
+    return Geometry.vec3(gx * inv, gy * inv, gz * inv)
+}
+
+fn newton_project_in_cell(nodes: read List(SdfNode), root: Int, p0: Vec3, cmin: Vec3, cmax: Vec3, h: Float64) -> Vec3 {
+    let inset = 0.05 * h
+    let lo = Geometry.vec3(cmin.x + inset, cmin.y + inset, cmin.z + inset)
+    let hi = Geometry.vec3(cmax.x - inset, cmax.y - inset, cmax.z - inset)
+    let eps = float_max(0.01 * h, 1.0e-6)
+    var p = Geometry.vec3(
+        Math.clamp(p0.x, lo.x, hi.x),
+        Math.clamp(p0.y, lo.y, hi.y),
+        Math.clamp(p0.z, lo.z, hi.z)
+    )
+    for it in 0 .. 2 {
+        let f = Sdf.eval_dist(read nodes, root, p)
+        let g = eval_sdf_grad(read nodes, root, p, eps)
+        let g2 = Geometry.vec3_dot(g, g)
+        if g2 > 1.0e-18 {
+            let step = f / g2
+            let np = Geometry.vec3_sub(p, Geometry.vec3_scale(g, step))
+            p = Geometry.vec3(
+                Math.clamp(np.x, lo.x, hi.x),
+                Math.clamp(np.y, lo.y, hi.y),
+                Math.clamp(np.z, lo.z, hi.z)
+            )
+        }
+    }
+    return Geometry.vec3(p.x, p.y, p.z)
+}
+
+fn push_slab_vert(buf: inout ByteBuf, vkey: Int, p: Vec3) -> Result(Unit, MeshError) {
+    let w = SlabVertWire { vkey: vkey, xb: float_to_bits(Geometry.canon_f64(p.x)), yb: float_to_bits(Geometry.canon_f64(p.y)), zb: float_to_bits(Geometry.canon_f64(p.z)) }
+    return map_err(wire_append(inout buf, w), |_| => MeshError.Oom)
+}
+
+fn push_slab_tri(buf: inout ByteBuf, ka: Int, kb: Int, kc: Int) -> Result(Unit, MeshError) {
+    let w = SlabTriWire { ka: ka, kb: kb, kc: kc }
+    return map_err(wire_append(inout buf, w), |_| => MeshError.Oom)
+}
+
+fn eval_plane(nodes: read List(SdfNode), root: Int, dom: GridDomain, z: Int, plane: inout List(Float64)) -> Result(Unit, MeshError) {
+    let sx = dom.nx +% 1
+    let sy = dom.ny +% 1
+    for y in 0 .. sy {
+        for x in 0 .. sx {
+            let d = Sdf.eval_dist(read nodes, root, grid_pt(dom, x, y, z))
+            try map_err(list_set(inout plane, y *% sx +% x, d), |_| => MeshError.Oom)
+        }
+    }
+    return ok(())
+}
+
+fn plane_at(plane: read List(Float64), sx: Int, x: Int, y: Int) -> Float64 {
+    return unwrap_or(list_get(read plane, y *% sx +% x), 1.0)
+}
+
+fn saddle_arc_and_pos(f00: Float64, f10: Float64, f11: Float64, f01: Float64, p00: Vec3, p10: Vec3, p11: Vec3, p01: Vec3, edge_pos: Int) -> Result(Vec3, Int) {
+    let s00 = f00 < 0.0
+    let s10 = f10 < 0.0
+    let s11 = f11 < 0.0
+    let s01 = f01 < 0.0
+    if not (s00 == s11 and s10 == s01 and s00 != s10) {
+        return err(-1)
+    }
+    var arc = 1
+    var pa = p00
+    var pb = p00
+    if not s00 {
+        if edge_pos == 3 or edge_pos == 0 {
+            arc = 0
+            let tu = crossing_t(f00, f10)
+            let tv = crossing_t(f00, f01)
+            pa = Geometry.vec3_lerp(p00, p10, tu)
+            pb = Geometry.vec3_lerp(p00, p01, tv)
+        } else {
+            arc = 1
+            let tu = crossing_t(f11, f01)
+            let tv = crossing_t(f11, f10)
+            pa = Geometry.vec3_lerp(p11, p01, tu)
+            pb = Geometry.vec3_lerp(p11, p10, tv)
+        }
+    } else {
+        if edge_pos == 0 or edge_pos == 1 {
+            arc = 0
+            let tu = crossing_t(f10, f00)
+            let tv = crossing_t(f10, f11)
+            pa = Geometry.vec3_lerp(p10, p00, tu)
+            pb = Geometry.vec3_lerp(p10, p11, tv)
+        } else {
+            arc = 1
+            let tu = crossing_t(f01, f11)
+            let tv = crossing_t(f01, f00)
+            pa = Geometry.vec3_lerp(p01, p11, tu)
+            pb = Geometry.vec3_lerp(p01, p00, tv)
+        }
+    }
+    let mid = Geometry.vec3_scale(Geometry.vec3_add(pa, pb), 0.5)
+    let lo_x = float_min(float_min(p00.x, p10.x), float_min(p11.x, p01.x))
+    let hi_x = float_max(float_max(p00.x, p10.x), float_max(p11.x, p01.x))
+    let lo_y = float_min(float_min(p00.y, p10.y), float_min(p11.y, p01.y))
+    let hi_y = float_max(float_max(p00.y, p10.y), float_max(p11.y, p01.y))
+    let lo_z = float_min(float_min(p00.z, p10.z), float_min(p11.z, p01.z))
+    let hi_z = float_max(float_max(p00.z, p10.z), float_max(p11.z, p01.z))
+    let mx = Math.clamp(mid.x, lo_x + 0.05 * (hi_x - lo_x), hi_x - 0.05 * (hi_x - lo_x))
+    let my = Math.clamp(mid.y, lo_y + 0.05 * (hi_y - lo_y), hi_y - 0.05 * (hi_y - lo_y))
+    let mz = Math.clamp(mid.z, lo_z + 0.05 * (hi_z - lo_z), hi_z - 0.05 * (hi_z - lo_z))
+    if arc == 0 {
+        return ok(Geometry.vec3(mx, my, mz))
+    }
+    return ok(Geometry.vec3(mx, my, mz))
+}
+
+fn saddle_arc_index(f00: Float64, f10: Float64, f11: Float64, f01: Float64, edge_pos: Int) -> Int {
+    let s00 = f00 < 0.0
+    let s10 = f10 < 0.0
+    let s11 = f11 < 0.0
+    let s01 = f01 < 0.0
+    if not (s00 == s11 and s10 == s01 and s00 != s10) {
+        return -1
+    }
+    if not s00 {
+        if edge_pos == 3 or edge_pos == 0 {
+            return 0
+        }
+        return 1
+    }
+    if edge_pos == 0 or edge_pos == 1 {
+        return 0
+    }
+    return 1
+}
+
+fn emit_edge_polygon(vbuf: inout ByteBuf, tbuf: inout ByteBuf, vcount: inout Int, tcount: inout Int, ring: inout List(Int), k0: Int, m01_k: Int, k1: Int, m12_k: Int, k2: Int, m23_k: Int, k3: Int, m30_k: Int, flip: Bool, ec_key: Int, ec_pos: Vec3) -> Result(Unit, MeshError) {
+    list_clear(inout ring)
+    _ = try map_err(list_push(inout ring, k0), |_| => MeshError.Oom)
+    if m01_k >= 0 {
+        _ = try map_err(list_push(inout ring, m01_k), |_| => MeshError.Oom)
+    }
+    _ = try map_err(list_push(inout ring, k1), |_| => MeshError.Oom)
+    if m12_k >= 0 {
+        _ = try map_err(list_push(inout ring, m12_k), |_| => MeshError.Oom)
+    }
+    _ = try map_err(list_push(inout ring, k2), |_| => MeshError.Oom)
+    if m23_k >= 0 {
+        _ = try map_err(list_push(inout ring, m23_k), |_| => MeshError.Oom)
+    }
+    _ = try map_err(list_push(inout ring, k3), |_| => MeshError.Oom)
+    if m30_k >= 0 {
+        _ = try map_err(list_push(inout ring, m30_k), |_| => MeshError.Oom)
+    }
+    let rlen = list_len(read ring)
+    if flip {
+        var lo = 0
+        var hi = rlen -% 1
+        while lo < hi {
+            let a = unwrap_or(list_get(read ring, lo), 0)
+            let b = unwrap_or(list_get(read ring, hi), 0)
+            _ = list_set(inout ring, lo, b)
+            _ = list_set(inout ring, hi, a)
+            lo = lo +% 1
+            hi = hi -% 1
+        }
+    }
+    if rlen == 4 {
+        let r0 = unwrap_or(list_get(read ring, 0), 0)
+        let r1 = unwrap_or(list_get(read ring, 1), 0)
+        let r2 = unwrap_or(list_get(read ring, 2), 0)
+        let r3 = unwrap_or(list_get(read ring, 3), 0)
+        try push_slab_tri(inout tbuf, r0, r1, r2)
+        try push_slab_tri(inout tbuf, r0, r2, r3)
+        tcount = tcount +% 2
+        return ok(())
+    }
+    try push_slab_vert(inout vbuf, ec_key, ec_pos)
+    vcount = vcount +% 1
+    for i in 0 .. rlen {
+        let u = unwrap_or(list_get(read ring, i), 0)
+        var nxt = i +% 1
+        if nxt >= rlen {
+            nxt = 0
+        }
+        let v = unwrap_or(list_get(read ring, nxt), 0)
+        try push_slab_tri(inout tbuf, ec_key, u, v)
+        tcount = tcount +% 1
+    }
+    return ok(())
+}
+
+fn check_face_saddle(vbuf: inout ByteBuf, vcount: inout Int, dom: GridDomain, f00: Float64, f10: Float64, f11: Float64, f01: Float64, p00: Vec3, p10: Vec3, p11: Vec3, p01: Vec3, edge_pos: Int, fz: Int, fy: Int, fx: Int, fkind: Int) -> Result(Int, MeshError) {
+    let arc = saddle_arc_index(f00, f10, f11, f01, edge_pos)
+    if arc < 0 {
+        return ok(-1)
+    }
+    match saddle_arc_and_pos(f00, f10, f11, f01, p00, p10, p11, p01, edge_pos) {
+        err(_) => {
+            return ok(-1)
+        }
+        ok(mpos) => {
+            let mk = pack_vkey(fz, fy, fx, fkind, arc)
+            try push_slab_vert(inout vbuf, mk, mpos)
+            vcount = vcount +% 1
+            return ok(mk)
+        }
+    }
+}
+
+fn run_slab_worker_inner(nodes: read List(SdfNode), job: SlabJob) -> Result(Bytes, MeshError) {
+    let dom = job.dom
+    let sx = dom.nx +% 1
+    let sy = dom.ny +% 1
+    let plane_len = sx *% sy
+    let cell_len = dom.nx *% dom.ny
+    with var vbuf = try map_err(buf_new(2048), |_| => MeshError.Oom) {
+        with var tbuf = try map_err(buf_new(2048), |_| => MeshError.Oom) {
+            var vcount = 0
+            var tcount = 0
+            if job.z0 < job.z1 {
+                var cz_start = job.z0 -% 1
+                if cz_start < 0 {
+                    cz_start = 0
+                }
+                with var p_m1 = try map_err(list_new(Float64, plane_len), |_| => MeshError.Oom) {
+                    with var p_0 = try map_err(list_new(Float64, plane_len), |_| => MeshError.Oom) {
+                        with var p_p1 = try map_err(list_new(Float64, plane_len), |_| => MeshError.Oom) {
+                            with var masks_prev = try map_err(list_new(Int, cell_len), |_| => MeshError.Oom) {
+                                with var masks_curr = try map_err(list_new(Int, cell_len), |_| => MeshError.Oom) {
+                                    with var uf_p = try map_err(list_new(Int, 12), |_| => MeshError.Oom) {
+                                        with var uf_r = try map_err(list_new(Int, 12), |_| => MeshError.Oom) {
+                                            with var ring = try map_err(list_new(Int, 8), |_| => MeshError.Oom) {
+                                                for i in 0 .. plane_len {
+                                                    _ = try map_err(list_push(inout p_m1, 1.0), |_| => MeshError.Oom)
+                                                    _ = try map_err(list_push(inout p_0, 1.0), |_| => MeshError.Oom)
+                                                    _ = try map_err(list_push(inout p_p1, 1.0), |_| => MeshError.Oom)
+                                                }
+                                                for i in 0 .. cell_len {
+                                                    _ = try map_err(list_push(inout masks_prev, 0), |_| => MeshError.Oom)
+                                                    _ = try map_err(list_push(inout masks_curr, 0), |_| => MeshError.Oom)
+                                                }
+                                                for i in 0 .. 12 {
+                                                    _ = try map_err(list_push(inout uf_p, i), |_| => MeshError.Oom)
+                                                    _ = try map_err(list_push(inout uf_r, -1), |_| => MeshError.Oom)
+                                                }
+                                                try eval_plane(read nodes, job.root, dom, cz_start, inout p_0)
+                                                try eval_plane(read nodes, job.root, dom, cz_start +% 1, inout p_p1)
+                                                for cz in cz_start .. job.z1 {
+                                                    for y in 0 .. dom.ny {
+                                                        for x in 0 .. dom.nx {
+                                                            let f0 = plane_at(read p_0, sx, x, y)
+                                                            let f1 = plane_at(read p_0, sx, x +% 1, y)
+                                                            let f2 = plane_at(read p_0, sx, x, y +% 1)
+                                                            let f3 = plane_at(read p_0, sx, x +% 1, y +% 1)
+                                                            let f4 = plane_at(read p_p1, sx, x, y)
+                                                            let f5 = plane_at(read p_p1, sx, x +% 1, y)
+                                                            let f6 = plane_at(read p_p1, sx, x, y +% 1)
+                                                            let f7 = plane_at(read p_p1, sx, x +% 1, y +% 1)
+                                                            var m = 0
+                                                            if f0 < 0.0 {
+                                                                m = m | 1
+                                                            }
+                                                            if f1 < 0.0 {
+                                                                m = m | 2
+                                                            }
+                                                            if f2 < 0.0 {
+                                                                m = m | 4
+                                                            }
+                                                            if f3 < 0.0 {
+                                                                m = m | 8
+                                                            }
+                                                            if f4 < 0.0 {
+                                                                m = m | 16
+                                                            }
+                                                            if f5 < 0.0 {
+                                                                m = m | 32
+                                                            }
+                                                            if f6 < 0.0 {
+                                                                m = m | 64
+                                                            }
+                                                            if f7 < 0.0 {
+                                                                m = m | 128
+                                                            }
+                                                            _ = list_set(inout masks_curr, y *% dom.nx +% x, m)
+                                                            if m != 0 and m != 255 {
+                                                                let cc = compute_cell_comps(m, inout uf_p, inout uf_r)
+                                                                let cmin = grid_pt(dom, x, y, cz)
+                                                                let cmax = grid_pt(dom, x +% 1, y +% 1, cz +% 1)
+                                                                for comp in 0 .. cc.count {
+                                                                    var sx_sum = 0.0
+                                                                    var sy_sum = 0.0
+                                                                    var sz_sum = 0.0
+                                                                    var ecnt = 0
+                                                                    for e in 0 .. 12 {
+                                                                        if cell_comp_get(cc, e) == comp {
+                                                                            let c0 = edge_c0(e)
+                                                                            let c1 = edge_c1(e)
+                                                                            var v0 = f0
+                                                                            if c0 == 1 {
+                                                                                v0 = f1
+                                                                            }
+                                                                            else if c0 == 2 {
+                                                                                v0 = f2
+                                                                            }
+                                                                            else if c0 == 3 {
+                                                                                v0 = f3
+                                                                            }
+                                                                            else if c0 == 4 {
+                                                                                v0 = f4
+                                                                            }
+                                                                            else if c0 == 5 {
+                                                                                v0 = f5
+                                                                            }
+                                                                            else if c0 == 6 {
+                                                                                v0 = f6
+                                                                            }
+                                                                            else if c0 == 7 {
+                                                                                v0 = f7
+                                                                            }
+                                                                            var v1 = f0
+                                                                            if c1 == 1 {
+                                                                                v1 = f1
+                                                                            }
+                                                                            else if c1 == 2 {
+                                                                                v1 = f2
+                                                                            }
+                                                                            else if c1 == 3 {
+                                                                                v1 = f3
+                                                                            }
+                                                                            else if c1 == 4 {
+                                                                                v1 = f4
+                                                                            }
+                                                                            else if c1 == 5 {
+                                                                                v1 = f5
+                                                                            }
+                                                                            else if c1 == 6 {
+                                                                                v1 = f6
+                                                                            }
+                                                                            else if c1 == 7 {
+                                                                                v1 = f7
+                                                                            }
+                                                                            let tt = crossing_t(v0, v1)
+                                                                            let lp = Geometry.vec3_lerp(corner_local_pos(c0), corner_local_pos(c1), tt)
+                                                                            sx_sum = sx_sum + lp.x
+                                                                            sy_sum = sy_sum + lp.y
+                                                                            sz_sum = sz_sum + lp.z
+                                                                            ecnt = ecnt +% 1
+                                                                        }
+                                                                    }
+                                                                    var avg = Geometry.vec3(0.5, 0.5, 0.5)
+                                                                    if ecnt > 0 {
+                                                                        let inv_e = 1.0 / int_to_float(ecnt)
+                                                                        avg = Geometry.vec3(sx_sum * inv_e, sy_sum * inv_e, sz_sum * inv_e)
+                                                                    }
+                                                                    let init_p = Geometry.vec3(
+                                                                        cmin.x + avg.x * dom.h,
+                                                                        cmin.y + avg.y * dom.h,
+                                                                        cmin.z + avg.z * dom.h
+                                                                    )
+                                                                    let proj_p = newton_project_in_cell(read nodes, job.root, init_p, cmin, cmax, dom.h)
+                                                                    try push_slab_vert(inout vbuf, pack_vkey(cz, y, x, 0, comp), proj_p)
+                                                                    vcount = vcount +% 1
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if cz >= job.z0 {
+                                                        if cz >= 1 {
+                                                            for y in 1 .. dom.ny {
+                                                                for x in 0 .. dom.nx {
+                                                                    let fa = plane_at(read p_0, sx, x, y)
+                                                                    let fb = plane_at(read p_0, sx, x +% 1, y)
+                                                                    let sa = fa < 0.0
+                                                                    let sb = fb < 0.0
+                                                                    if sa != sb {
+                                                                        let cc0 = compute_cell_comps(unwrap_or(list_get(read masks_prev, (y -% 1) *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                        let cc1 = compute_cell_comps(unwrap_or(list_get(read masks_prev, y *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                        let cc2 = compute_cell_comps(unwrap_or(list_get(read masks_curr, y *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                        let cc3 = compute_cell_comps(unwrap_or(list_get(read masks_curr, (y -% 1) *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                        let k0 = pack_vkey(cz -% 1, y -% 1, x, 0, cell_comp_get(cc0, 3))
+                                                                        let k1 = pack_vkey(cz -% 1, y, x, 0, cell_comp_get(cc1, 2))
+                                                                        let k2 = pack_vkey(cz, y, x, 0, cell_comp_get(cc2, 0))
+                                                                        let k3 = pack_vkey(cz, y -% 1, x, 0, cell_comp_get(cc3, 1))
+                                                                        let m01 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            plane_at(read p_m1, sx, x, y), plane_at(read p_m1, sx, x +% 1, y),
+                                                                            fb, fa,
+                                                                            grid_pt(dom, x, y, cz -% 1), grid_pt(dom, x +% 1, y, cz -% 1),
+                                                                            grid_pt(dom, x +% 1, y, cz), grid_pt(dom, x, y, cz),
+                                                                            2, cz -% 1, y, x, 2
+                                                                        )
+                                                                        let m12 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            fa, fb,
+                                                                            plane_at(read p_0, sx, x +% 1, y +% 1), plane_at(read p_0, sx, x, y +% 1),
+                                                                            grid_pt(dom, x, y, cz), grid_pt(dom, x +% 1, y, cz),
+                                                                            grid_pt(dom, x +% 1, y +% 1, cz), grid_pt(dom, x, y +% 1, cz),
+                                                                            0, cz, y, x, 3
+                                                                        )
+                                                                        let m23 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            fa, fb,
+                                                                            plane_at(read p_p1, sx, x +% 1, y), plane_at(read p_p1, sx, x, y),
+                                                                            grid_pt(dom, x, y, cz), grid_pt(dom, x +% 1, y, cz),
+                                                                            grid_pt(dom, x +% 1, y, cz +% 1), grid_pt(dom, x, y, cz +% 1),
+                                                                            0, cz, y, x, 2
+                                                                        )
+                                                                        let m30 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            plane_at(read p_0, sx, x, y -% 1), plane_at(read p_0, sx, x +% 1, y -% 1),
+                                                                            fb, fa,
+                                                                            grid_pt(dom, x, y -% 1, cz), grid_pt(dom, x +% 1, y -% 1, cz),
+                                                                            grid_pt(dom, x +% 1, y, cz), grid_pt(dom, x, y, cz),
+                                                                            2, cz, y -% 1, x, 3
+                                                                        )
+                                                                        let ec_pos = Geometry.vec3_lerp(grid_pt(dom, x, y, cz), grid_pt(dom, x +% 1, y, cz), crossing_t(fa, fb))
+                                                                        try emit_edge_polygon(inout vbuf, inout tbuf, inout vcount, inout tcount, inout ring, k0, m01, k1, m12, k2, m23, k3, m30, not sa, pack_vkey(cz, y, x, 4, 0), ec_pos)
+                                                                    }
+                                                                }
+                                                            }
+                                                            for y in 0 .. dom.ny {
+                                                                for x in 1 .. dom.nx {
+                                                                    let fa = plane_at(read p_0, sx, x, y)
+                                                                    let fb = plane_at(read p_0, sx, x, y +% 1)
+                                                                    let sa = fa < 0.0
+                                                                    let sb = fb < 0.0
+                                                                    if sa != sb {
+                                                                        let cc0 = compute_cell_comps(unwrap_or(list_get(read masks_prev, y *% dom.nx +% (x -% 1)), 0), inout uf_p, inout uf_r)
+                                                                        let cc1 = compute_cell_comps(unwrap_or(list_get(read masks_curr, y *% dom.nx +% (x -% 1)), 0), inout uf_p, inout uf_r)
+                                                                        let cc2 = compute_cell_comps(unwrap_or(list_get(read masks_curr, y *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                        let cc3 = compute_cell_comps(unwrap_or(list_get(read masks_prev, y *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                        let k0 = pack_vkey(cz -% 1, y, x -% 1, 0, cell_comp_get(cc0, 7))
+                                                                        let k1 = pack_vkey(cz, y, x -% 1, 0, cell_comp_get(cc1, 5))
+                                                                        let k2 = pack_vkey(cz, y, x, 0, cell_comp_get(cc2, 4))
+                                                                        let k3 = pack_vkey(cz -% 1, y, x, 0, cell_comp_get(cc3, 6))
+                                                                        let m01 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            plane_at(read p_0, sx, x -% 1, y), fa,
+                                                                            fb, plane_at(read p_0, sx, x -% 1, y +% 1),
+                                                                            grid_pt(dom, x -% 1, y, cz), grid_pt(dom, x, y, cz),
+                                                                            grid_pt(dom, x, y +% 1, cz), grid_pt(dom, x -% 1, y +% 1, cz),
+                                                                            1, cz, y, x -% 1, 3
+                                                                        )
+                                                                        let m12 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            fa, plane_at(read p_p1, sx, x, y),
+                                                                            plane_at(read p_p1, sx, x, y +% 1), fb,
+                                                                            grid_pt(dom, x, y, cz), grid_pt(dom, x, y, cz +% 1),
+                                                                            grid_pt(dom, x, y +% 1, cz +% 1), grid_pt(dom, x, y +% 1, cz),
+                                                                            3, cz, y, x, 1
+                                                                        )
+                                                                        let m23 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            fa, plane_at(read p_0, sx, x +% 1, y),
+                                                                            plane_at(read p_0, sx, x +% 1, y +% 1), fb,
+                                                                            grid_pt(dom, x, y, cz), grid_pt(dom, x +% 1, y, cz),
+                                                                            grid_pt(dom, x +% 1, y +% 1, cz), grid_pt(dom, x, y +% 1, cz),
+                                                                            3, cz, y, x, 3
+                                                                        )
+                                                                        let m30 = try check_face_saddle(
+                                                                            inout vbuf, inout vcount, dom,
+                                                                            plane_at(read p_m1, sx, x, y), fa,
+                                                                            fb, plane_at(read p_m1, sx, x, y +% 1),
+                                                                            grid_pt(dom, x, y, cz -% 1), grid_pt(dom, x, y, cz),
+                                                                            grid_pt(dom, x, y +% 1, cz), grid_pt(dom, x, y +% 1, cz -% 1),
+                                                                            1, cz -% 1, y, x, 1
+                                                                        )
+                                                                        let ec_pos = Geometry.vec3_lerp(grid_pt(dom, x, y, cz), grid_pt(dom, x, y +% 1, cz), crossing_t(fa, fb))
+                                                                        try emit_edge_polygon(inout vbuf, inout tbuf, inout vcount, inout tcount, inout ring, k0, m01, k1, m12, k2, m23, k3, m30, not sa, pack_vkey(cz, y, x, 5, 0), ec_pos)
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        for y in 1 .. dom.ny {
+                                                            for x in 1 .. dom.nx {
+                                                                let fa = plane_at(read p_0, sx, x, y)
+                                                                let fb = plane_at(read p_p1, sx, x, y)
+                                                                let sa = fa < 0.0
+                                                                let sb = fb < 0.0
+                                                                if sa != sb {
+                                                                    let cc0 = compute_cell_comps(unwrap_or(list_get(read masks_curr, (y -% 1) *% dom.nx +% (x -% 1)), 0), inout uf_p, inout uf_r)
+                                                                    let cc1 = compute_cell_comps(unwrap_or(list_get(read masks_curr, (y -% 1) *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                    let cc2 = compute_cell_comps(unwrap_or(list_get(read masks_curr, y *% dom.nx +% x), 0), inout uf_p, inout uf_r)
+                                                                    let cc3 = compute_cell_comps(unwrap_or(list_get(read masks_curr, y *% dom.nx +% (x -% 1)), 0), inout uf_p, inout uf_r)
+                                                                    let k0 = pack_vkey(cz, y -% 1, x -% 1, 0, cell_comp_get(cc0, 11))
+                                                                    let k1 = pack_vkey(cz, y -% 1, x, 0, cell_comp_get(cc1, 10))
+                                                                    let k2 = pack_vkey(cz, y, x, 0, cell_comp_get(cc2, 8))
+                                                                    let k3 = pack_vkey(cz, y, x -% 1, 0, cell_comp_get(cc3, 9))
+                                                                    let m01 = try check_face_saddle(
+                                                                        inout vbuf, inout vcount, dom,
+                                                                        plane_at(read p_0, sx, x, y -% 1), plane_at(read p_p1, sx, x, y -% 1),
+                                                                        fb, fa,
+                                                                        grid_pt(dom, x, y -% 1, cz), grid_pt(dom, x, y -% 1, cz +% 1),
+                                                                        grid_pt(dom, x, y, cz +% 1), grid_pt(dom, x, y, cz),
+                                                                        2, cz, y -% 1, x, 1
+                                                                    )
+                                                                    let m12 = try check_face_saddle(
+                                                                        inout vbuf, inout vcount, dom,
+                                                                        fa, plane_at(read p_0, sx, x +% 1, y),
+                                                                        plane_at(read p_p1, sx, x +% 1, y), fb,
+                                                                        grid_pt(dom, x, y, cz), grid_pt(dom, x +% 1, y, cz),
+                                                                        grid_pt(dom, x +% 1, y, cz +% 1), grid_pt(dom, x, y, cz +% 1),
+                                                                        3, cz, y, x, 2
+                                                                    )
+                                                                    let m23 = try check_face_saddle(
+                                                                        inout vbuf, inout vcount, dom,
+                                                                        fa, fb,
+                                                                        plane_at(read p_p1, sx, x, y +% 1), plane_at(read p_0, sx, x, y +% 1),
+                                                                        grid_pt(dom, x, y, cz), grid_pt(dom, x, y, cz +% 1),
+                                                                        grid_pt(dom, x, y +% 1, cz +% 1), grid_pt(dom, x, y +% 1, cz),
+                                                                        0, cz, y, x, 1
+                                                                    )
+                                                                    let m30 = try check_face_saddle(
+                                                                        inout vbuf, inout vcount, dom,
+                                                                        plane_at(read p_0, sx, x -% 1, y), fa,
+                                                                        fb, plane_at(read p_p1, sx, x -% 1, y),
+                                                                        grid_pt(dom, x -% 1, y, cz), grid_pt(dom, x, y, cz),
+                                                                        grid_pt(dom, x, y, cz +% 1), grid_pt(dom, x -% 1, y, cz +% 1),
+                                                                        1, cz, y, x -% 1, 2
+                                                                    )
+                                                                    let ec_pos = Geometry.vec3_lerp(grid_pt(dom, x, y, cz), grid_pt(dom, x, y, cz +% 1), crossing_t(fa, fb))
+                                                                    try emit_edge_polygon(inout vbuf, inout tbuf, inout vcount, inout tcount, inout ring, k0, m01, k1, m12, k2, m23, k3, m30, not sa, pack_vkey(cz, y, x, 6, 0), ec_pos)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if cz +% 1 < job.z1 {
+                                                        for i in 0 .. plane_len {
+                                                            _ = list_set(inout p_m1, i, unwrap_or(list_get(read p_0, i), 1.0))
+                                                            _ = list_set(inout p_0, i, unwrap_or(list_get(read p_p1, i), 1.0))
+                                                        }
+                                                        for i in 0 .. cell_len {
+                                                            _ = list_set(inout masks_prev, i, unwrap_or(list_get(read masks_curr, i), 0))
+                                                        }
+                                                        try eval_plane(read nodes, job.root, dom, cz +% 2, inout p_p1)
+                                                    }
+                                                }
+                                            } close list_free(take ring)
+                                        } close list_free(take uf_r)
+                                    } close list_free(take uf_p)
+                                } close list_free(take masks_curr)
+                            } close list_free(take masks_prev)
+                        } close list_free(take p_p1)
+                    } close list_free(take p_0)
+                } close list_free(take p_m1)
+            }
+            let total_bytes = wire_size(SlabHeaderWire) +% buf_len(read vbuf) +% buf_len(read tbuf)
+            with var out = try map_err(buf_new(total_bytes), |_| => MeshError.Oom) {
+                try map_err(wire_append(inout out, SlabHeaderWire { vert_count: vcount, tri_count: tcount }), |_| => MeshError.Oom)
+                let vsl = try map_err(buf_slice(read vbuf, 0, buf_len(read vbuf)), |_| => MeshError.Oom)
+                try map_err(buf_append_slice(inout out, vsl), |_| => MeshError.Oom)
+                let tsl = try map_err(buf_slice(read tbuf, 0, buf_len(read tbuf)), |_| => MeshError.Oom)
+                try map_err(buf_append_slice(inout out, tsl), |_| => MeshError.Oom)
+                let osl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => MeshError.Oom)
+                return map_err(bytes_from_slice(osl), |_| => MeshError.Oom)
+            } close buf_free(take out)
+        } close buf_free(take tbuf)
+    } close buf_free(take vbuf)
+}
+
+fn run_slab_worker(nodes: read List(SdfNode), job: SlabJob) -> SlabOut {
+    match run_slab_worker_inner(read nodes, job) {
+        ok(d) => {
+            return SlabOut { err_code: 0, data: d }
+        }
+        err(_) => {
+            return SlabOut { err_code: 1, data: "" }
+        }
+    }
+}
+
+fn decode_slab_into(slab: read Bytes, raw_verts: inout List(TopoVertEntry), raw_tris: inout List(SlabTriWire)) -> Result(Unit, MeshError) {
+    let hdr_sz = wire_size(SlabHeaderWire)
+    let vsz = wire_size(SlabVertWire)
+    let tsz = wire_size(SlabTriWire)
+    let slen = bytes_len(read slab)
+    if slen < hdr_sz {
+        return err(MeshError.Oom)
+    }
+    let hsl = try map_err(bytes_slice(read slab, 0, hdr_sz), |_| => MeshError.Oom)
+    let hdr = try map_err(wire_decode(SlabHeaderWire, hsl), |_| => MeshError.Oom)
+    var off = hdr_sz
+    for i in 0 .. hdr.vert_count {
+        if off +% vsz > slen {
+            return err(MeshError.Oom)
+        }
+        let sl = try map_err(bytes_slice(read slab, off, vsz), |_| => MeshError.Oom)
+        let vw = try map_err(wire_decode(SlabVertWire, sl), |_| => MeshError.Oom)
+        let p = Geometry.vec3(float_from_bits(vw.xb), float_from_bits(vw.yb), float_from_bits(vw.zb))
+        _ = try map_err(list_push(inout raw_verts, TopoVertEntry { vkey: vw.vkey, pos: p }), |_| => MeshError.Oom)
+        off = off +% vsz
+    }
+    for i in 0 .. hdr.tri_count {
+        if off +% tsz > slen {
+            return err(MeshError.Oom)
+        }
+        let sl = try map_err(bytes_slice(read slab, off, tsz), |_| => MeshError.Oom)
+        let tw = try map_err(wire_decode(SlabTriWire, sl), |_| => MeshError.Oom)
+        _ = try map_err(list_push(inout raw_tris, tw), |_| => MeshError.Oom)
+        off = off +% tsz
+    }
+    return ok(())
+}
+
+fn cmp_topo_vert(a: read TopoVertEntry, b: read TopoVertEntry) -> Int {
+    if a.vkey < b.vkey {
+        return -1
+    }
+    if a.vkey > b.vkey {
+        return 1
+    }
+    return 0
+}
+
+fn cmp_topo_tri(a: read TopoTri, b: read TopoTri) -> Int {
+    if a.a < b.a {
+        return -1
+    }
+    if a.a > b.a {
+        return 1
+    }
+    if a.b < b.b {
+        return -1
+    }
+    if a.b > b.b {
+        return 1
+    }
+    if a.c < b.c {
+        return -1
+    }
+    if a.c > b.c {
+        return 1
+    }
+    return 0
+}
+
+fn cmp_half_edge(a: read HalfEdgeRec, b: read HalfEdgeRec) -> Int {
+    if a.key < b.key {
+        return -1
+    }
+    if a.key > b.key {
+        return 1
+    }
+    return 0
+}
+
+fn validate_manifold(verts: read List(Vec3), tris: read List(TopoTri)) -> Result(Unit, MeshError) {
+    let vn = list_len(read verts)
+    let tn = list_len(read tris)
+    if vn == 0 or tn == 0 {
+        return err(MeshError.EmptyMesh)
+    }
+    if vn > MAX_MESH_VERTS or tn > MAX_MESH_TRIS {
+        return err(MeshError.BudgetExceeded)
+    }
+    for i in 0 .. vn {
+        let p = try map_err(list_get(read verts, i), |_| => MeshError.Oom)
+        if not float_is_finite(p.x) or not float_is_finite(p.y) or not float_is_finite(p.z) {
+            return err(MeshError.NonFinite)
+        }
+    }
+    with var he = try map_err(list_new(HalfEdgeRec, tn *% 3), |_| => MeshError.Oom) {
+        for i in 0 .. tn {
+            let t = try map_err(list_get(read tris, i), |_| => MeshError.Oom)
+            if t.a < 0 or t.a >= vn or t.b < 0 or t.b >= vn or t.c < 0 or t.c >= vn {
+                return err(MeshError.NonManifold)
+            }
+            if t.a == t.b or t.b == t.c or t.c == t.a {
+                return err(MeshError.DegenerateTriangle)
+            }
+            let pa = try map_err(list_get(read verts, t.a), |_| => MeshError.Oom)
+            let pb = try map_err(list_get(read verts, t.b), |_| => MeshError.Oom)
+            let pc = try map_err(list_get(read verts, t.c), |_| => MeshError.Oom)
+            let cr = Geometry.vec3_cross(Geometry.vec3_sub(pb, pa), Geometry.vec3_sub(pc, pa))
+            if Geometry.vec3_dot(cr, cr) <= 1.0e-24 {
+                return err(MeshError.DegenerateTriangle)
+            }
+            _ = try map_err(list_push(inout he, HalfEdgeRec { key: (t.a << 32) | t.b, u: t.a, v: t.b, next_v: t.c }), |_| => MeshError.Oom)
+            _ = try map_err(list_push(inout he, HalfEdgeRec { key: (t.b << 32) | t.c, u: t.b, v: t.c, next_v: t.a }), |_| => MeshError.Oom)
+            _ = try map_err(list_push(inout he, HalfEdgeRec { key: (t.c << 32) | t.a, u: t.c, v: t.a, next_v: t.b }), |_| => MeshError.Oom)
+        }
+        Sort.sort_by(inout he, cmp_half_edge)
+        let en = list_len(read he)
+        for i in 1 .. en {
+            let prev = try map_err(list_get(read he, i -% 1), |_| => MeshError.Oom)
+            let cur = try map_err(list_get(read he, i), |_| => MeshError.Oom)
+            if prev.key == cur.key {
+                return err(MeshError.NonManifold)
+            }
+        }
+        for i in 0 .. en {
+            let cur = try map_err(list_get(read he, i), |_| => MeshError.Oom)
+            let twin = HalfEdgeRec { key: (cur.v << 32) | cur.u, u: cur.v, v: cur.u, next_v: 0 }
+            let idx = Sort.binary_search_by(read he, read twin, cmp_half_edge)
+            if idx < 0 {
+                return err(MeshError.NonManifold)
+            }
+        }
+        var cursor = 0
+        for u in 0 .. vn {
+            let start = cursor
+            while cursor < en {
+                let rec = try map_err(list_get(read he, cursor), |_| => MeshError.Oom)
+                if rec.u != u {
+                    break
+                }
+                cursor = cursor +% 1
+            }
+            let deg = cursor -% start
+            if deg < 3 {
+                return err(MeshError.NonManifold)
+            }
+            let first = try map_err(list_get(read he, start), |_| => MeshError.Oom)
+            var cur_v = first.v
+            var steps = 0
+            for it in 0 .. deg {
+                let needle = HalfEdgeRec { key: (u << 32) | cur_v, u: u, v: cur_v, next_v: 0 }
+                let found = Sort.binary_search_by(read he, read needle, cmp_half_edge)
+                if found < 0 {
+                    return err(MeshError.NonManifold)
+                }
+                let f_rec = try map_err(list_get(read he, found), |_| => MeshError.Oom)
+                cur_v = f_rec.next_v
+                steps = steps +% 1
+                if cur_v == first.v {
+                    break
+                }
+            }
+            if cur_v != first.v or steps != deg {
+                return err(MeshError.NonManifold)
+            }
+        }
+        return ok(())
+    } close list_free(take he)
+}
+
+fn empty_slab_out() -> SlabOut {
+    return SlabOut { err_code: 0, data: "" }
+}
+
+fn run_slabs_dispatch(nodes: read List(SdfNode), root: Int, dom: GridDomain, workers: Int, raw_verts: inout List(TopoVertEntry), raw_tris: inout List(SlabTriWire)) -> Result(Unit, MeshError) {
+    if workers <= 1 {
+        let j0 = SlabJob { root: root, dom: dom, z0: 0, z1: dom.nz }
+        let s0 = run_slab_worker(read nodes, j0)
+        if s0.err_code != 0 {
+            return err(MeshError.Oom)
+        }
+        return decode_slab_into(read s0.data, inout raw_verts, inout raw_tris)
+    }
+    let b1 = dom.nz >> 2
+    let b2 = (dom.nz *% 2) >> 2
+    let b3 = (dom.nz *% 3) >> 2
+    let job0 = SlabJob { root: root, dom: dom, z0: 0, z1: b1 }
+    let job1 = SlabJob { root: root, dom: dom, z0: b1, z1: b2 }
+    let job2 = SlabJob { root: root, dom: dom, z0: b2, z1: b3 }
+    let job3 = SlabJob { root: root, dom: dom, z0: b3, z1: dom.nz }
+    with cown out0 = empty_slab_out() {
+        with cown out1 = empty_slab_out() {
+            with cown out2 = empty_slab_out() {
+                with cown out3 = empty_slab_out() {
+                    scope {
+                        spawn [nodes, out0, job0] {
+                            let r = run_slab_worker(read nodes, job0)
+                            when (inout out0) {
+                                out0.err_code = r.err_code
+                                match bytes_clone(read r.data) {
+                                    ok(d) => {
+                                        out0.data = d
+                                    }
+                                    err(_) => {
+                                        out0.err_code = 1
+                                    }
+                                }
+                            }
+                        }
+                        spawn [nodes, out1, job1] {
+                            let r = run_slab_worker(read nodes, job1)
+                            when (inout out1) {
+                                out1.err_code = r.err_code
+                                match bytes_clone(read r.data) {
+                                    ok(d) => {
+                                        out1.data = d
+                                    }
+                                    err(_) => {
+                                        out1.err_code = 1
+                                    }
+                                }
+                            }
+                        }
+                        spawn [nodes, out2, job2] {
+                            let r = run_slab_worker(read nodes, job2)
+                            when (inout out2) {
+                                out2.err_code = r.err_code
+                                match bytes_clone(read r.data) {
+                                    ok(d) => {
+                                        out2.data = d
+                                    }
+                                    err(_) => {
+                                        out2.err_code = 1
+                                    }
+                                }
+                            }
+                        }
+                        spawn [nodes, out3, job3] {
+                            let r = run_slab_worker(read nodes, job3)
+                            when (inout out3) {
+                                out3.err_code = r.err_code
+                                match bytes_clone(read r.data) {
+                                    ok(d) => {
+                                        out3.data = d
+                                    }
+                                    err(_) => {
+                                        out3.err_code = 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let r0 = when (read out0) {
+                        var ec = out0.err_code
+                        var dd = ""
+                        match bytes_clone(read out0.data) {
+                            ok(d) => {
+                                dd = d
+                            }
+                            err(_) => {
+                                ec = 1
+                            }
+                        }
+                        yield SlabOut { err_code: ec, data: dd }
+                    }
+                    let r1 = when (read out1) {
+                        var ec = out1.err_code
+                        var dd = ""
+                        match bytes_clone(read out1.data) {
+                            ok(d) => {
+                                dd = d
+                            }
+                            err(_) => {
+                                ec = 1
+                            }
+                        }
+                        yield SlabOut { err_code: ec, data: dd }
+                    }
+                    let r2 = when (read out2) {
+                        var ec = out2.err_code
+                        var dd = ""
+                        match bytes_clone(read out2.data) {
+                            ok(d) => {
+                                dd = d
+                            }
+                            err(_) => {
+                                ec = 1
+                            }
+                        }
+                        yield SlabOut { err_code: ec, data: dd }
+                    }
+                    let r3 = when (read out3) {
+                        var ec = out3.err_code
+                        var dd = ""
+                        match bytes_clone(read out3.data) {
+                            ok(d) => {
+                                dd = d
+                            }
+                            err(_) => {
+                                ec = 1
+                            }
+                        }
+                        yield SlabOut { err_code: ec, data: dd }
+                    }
+                    if r0.err_code != 0 or r1.err_code != 0 or r2.err_code != 0 or r3.err_code != 0 {
+                        return err(MeshError.Oom)
+                    }
+                    try decode_slab_into(read r0.data, inout raw_verts, inout raw_tris)
+                    try decode_slab_into(read r1.data, inout raw_verts, inout raw_tris)
+                    try decode_slab_into(read r2.data, inout raw_verts, inout raw_tris)
+                    try decode_slab_into(read r3.data, inout raw_verts, inout raw_tris)
+                    return ok(())
+                }
+            }
+        }
+    }
+}
+
+fn build_group_domain(outer: Aabb, res: Int) -> Result(GridDomain, MeshError) {
+    if res < 8 or res > MAX_GRID_DIM {
+        return err(MeshError.InvalidResolution)
+    }
+    if not Geometry.aabb_is_valid(outer) {
+        return err(MeshError.EmptyMesh)
+    }
+    let sz = Geometry.vec3_sub(outer.max, outer.min)
+    let max_d = float_max(sz.x, float_max(sz.y, sz.z))
+    if max_d <= 1.0e-9 {
+        return err(MeshError.EmptyMesh)
+    }
+    let inner_max = res -% 6
+    let h = max_d / int_to_float(inner_max)
+    let fx = sz.x / h
+    let fy = sz.y / h
+    let fz = sz.z / h
+    var ix = try map_err(float_to_int(fx), |_| => MeshError.NonFinite)
+    if int_to_float(ix) < fx - 1.0e-9 {
+        ix = ix +% 1
+    }
+    var iy = try map_err(float_to_int(fy), |_| => MeshError.NonFinite)
+    if int_to_float(iy) < fy - 1.0e-9 {
+        iy = iy +% 1
+    }
+    var iz = try map_err(float_to_int(fz), |_| => MeshError.NonFinite)
+    if int_to_float(iz) < fz - 1.0e-9 {
+        iz = iz +% 1
+    }
+    if ix < 1 {
+        ix = 1
+    }
+    if iy < 1 {
+        iy = 1
+    }
+    if iz < 1 {
+        iz = 1
+    }
+    var nx = ix +% 6
+    var ny = iy +% 6
+    var nz = iz +% 6
+    if nx > MAX_GRID_DIM {
+        nx = MAX_GRID_DIM
+    }
+    if ny > MAX_GRID_DIM {
+        ny = MAX_GRID_DIM
+    }
+    if nz > MAX_GRID_DIM {
+        nz = MAX_GRID_DIM
+    }
+    let c = Geometry.aabb_center(outer)
+    let ox = c.x - 0.5 * int_to_float(nx) * h
+    let oy = c.y - 0.5 * int_to_float(ny) * h
+    let oz = c.z - 0.5 * int_to_float(nz) * h
+    return ok(GridDomain { origin: Geometry.vec3(ox, oy, oz), h: h, nx: nx, ny: ny, nz: nz })
+}
+
+fn extract_one_group_with_nodes(nodes: read List(SdfNode), mdl: read SdfModel, group_idx: Int, res: Int, workers: Int, out_verts: inout List(DisplayVertex), out_tris: inout List(DisplayTri), topo_v_total: inout Int, topo_t_total: inout Int) -> Result(GroupMeshSpan, MeshError) {
+    let g = try map_err(Sdf.model_group_at(read mdl, group_idx), |_| => MeshError.UnknownIndex)
+    let pose = try map_err(Sdf.model_group_rest_pose(read mdl, group_idx), |_| => MeshError.UnknownIndex)
+    let dom = try build_group_domain(g.outer_aabb, res)
+    let pn = Sdf.model_part_count(read mdl)
+    for pi in 1 .. pn {
+        let pm = try map_err(Sdf.model_part_at(read mdl, pi), |_| => MeshError.UnknownIndex)
+        if pm.group_id == g.group_id and pm.required_visible {
+            let ps = Geometry.vec3_sub(pm.outer_aabb.max, pm.outer_aabb.min)
+            let min_ext = float_min(ps.x, float_min(ps.y, ps.z))
+            if min_ext < 1.5 * dom.h {
+                return err(MeshError.UnderResolved)
+            }
+        }
+    }
+    with var raw_verts = try map_err(list_new(TopoVertEntry, 1024), |_| => MeshError.Oom) {
+        with var raw_tris = try map_err(list_new(SlabTriWire, 1024), |_| => MeshError.Oom) {
+            try run_slabs_dispatch(read nodes, g.root_node, dom, workers, inout raw_verts, inout raw_tris)
+            Sort.sort_by(inout raw_verts, cmp_topo_vert)
+            with var topo_keys = try map_err(list_new(Int, 512), |_| => MeshError.Oom) {
+                with var topo_verts = try map_err(list_new(Vec3, 512), |_| => MeshError.Oom) {
+                    let rvn = list_len(read raw_verts)
+                    for i in 0 .. rvn {
+                        let e = try map_err(list_get(read raw_verts, i), |_| => MeshError.Oom)
+                        let kn = list_len(read topo_keys)
+                        var is_dup = false
+                        if kn > 0 {
+                            let prev_k = unwrap_or(list_get(read topo_keys, kn -% 1), -1)
+                            if prev_k == e.vkey {
+                                is_dup = true
+                            }
+                        }
+                        if not is_dup {
+                            _ = try map_err(list_push(inout topo_keys, e.vkey), |_| => MeshError.Oom)
+                            _ = try map_err(list_push(inout topo_verts, e.pos), |_| => MeshError.Oom)
+                        }
+                    }
+                    with var topo_tris = try map_err(list_new(TopoTri, list_len(read raw_tris) +% 4), |_| => MeshError.Oom) {
+                        let rtn = list_len(read raw_tris)
+                        for i in 0 .. rtn {
+                            let tw = try map_err(list_get(read raw_tris, i), |_| => MeshError.Oom)
+                            let ka = tw.ka
+                            let kb = tw.kb
+                            let kc = tw.kc
+                            let ia = Sort.binary_search(read topo_keys, read ka)
+                            let ib = Sort.binary_search(read topo_keys, read kb)
+                            let ic = Sort.binary_search(read topo_keys, read kc)
+                            if ia < 0 or ib < 0 or ic < 0 {
+                                return err(MeshError.NonManifold)
+                            }
+                            _ = try map_err(list_push(inout topo_tris, TopoTri { a: ia, b: ib, c: ic }), |_| => MeshError.Oom)
+                        }
+                        Sort.sort_by(inout topo_tris, cmp_topo_tri)
+                        try validate_manifold(read topo_verts, read topo_tris)
+                        let vn = list_len(read topo_verts)
+                        let tn = list_len(read topo_tris)
+                        topo_v_total = topo_v_total +% vn
+                        topo_t_total = topo_t_total +% tn
+                        with var tri_metas = try map_err(list_new(TriMeta, tn), |_| => MeshError.Oom) {
+                            with var part_counts = try map_err(list_new(Int, pn), |_| => MeshError.Oom) {
+                                for pi in 0 .. pn {
+                                    _ = try map_err(list_push(inout part_counts, 0), |_| => MeshError.Oom)
+                                }
+                                let eps = float_max(0.01 * dom.h, 1.0e-6)
+                                for ti in 0 .. tn {
+                                    let t = try map_err(list_get(read topo_tris, ti), |_| => MeshError.Oom)
+                                    let pa = try map_err(list_get(read topo_verts, t.a), |_| => MeshError.Oom)
+                                    let pb = try map_err(list_get(read topo_verts, t.b), |_| => MeshError.Oom)
+                                    let pc = try map_err(list_get(read topo_verts, t.c), |_| => MeshError.Oom)
+                                    let fn_raw = Geometry.vec3_cross(Geometry.vec3_sub(pb, pa), Geometry.vec3_sub(pc, pa))
+                                    let fnorm = Geometry.safe_norm3(fn_raw, Geometry.vec3(0.0, 1.0, 0.0))
+                                    let cent = Geometry.vec3_scale(Geometry.vec3_add(pa, Geometry.vec3_add(pb, pc)), 1.0 / 3.0)
+                                    let fc = Sdf.eval_dist(read nodes, g.root_node, cent)
+                                    let gc = eval_sdf_grad(read nodes, g.root_node, cent, eps)
+                                    let gc2 = Geometry.vec3_dot(gc, gc)
+                                    var proj_c = cent
+                                    if gc2 > 1.0e-18 {
+                                        let g_len = float_sqrt(gc2)
+                                        let max_s = (0.5 * dom.h) / g_len
+                                        let st = Math.clamp(fc / gc2, -max_s, max_s)
+                                        proj_c = Geometry.vec3_sub(cent, Geometry.vec3_scale(gc, st))
+                                    }
+                                    let samp = Sdf.eval_sample(read nodes, g.root_node, proj_c)
+                                    if samp.part_id >= 0 and samp.part_id < pn {
+                                        let old_c = unwrap_or(list_get(read part_counts, samp.part_id), 0)
+                                        _ = list_set(inout part_counts, samp.part_id, old_c +% 1)
+                                    }
+                                    _ = try map_err(list_push(inout tri_metas, TriMeta { normal: fnorm, part_id: samp.part_id, seam_runner_up: samp.seam_runner_up, mat: samp.mat }), |_| => MeshError.Oom)
+                                }
+                                for pi in 1 .. pn {
+                                    let pm = try map_err(Sdf.model_part_at(read mdl, pi), |_| => MeshError.UnknownIndex)
+                                    if pm.group_id == g.group_id and pm.required_visible {
+                                        let cnt = unwrap_or(list_get(read part_counts, pi), 0)
+                                        if cnt < 1 {
+                                            return err(MeshError.UnderResolved)
+                                        }
+                                    }
+                                }
+                            } close list_free(take part_counts)
+                            let vert_start = list_len(read out_verts)
+                            let tri_start = list_len(read out_tris)
+                            with var v_counts = try map_err(list_new(Int, vn), |_| => MeshError.Oom) {
+                                with var v_head = try map_err(list_new(Int, vn +% 1), |_| => MeshError.Oom) {
+                                    with var v_cursor = try map_err(list_new(Int, vn), |_| => MeshError.Oom) {
+                                        with var v_inc_tri = try map_err(list_new(Int, tn *% 3), |_| => MeshError.Oom) {
+                                            with var v_inc_corner = try map_err(list_new(Int, tn *% 3), |_| => MeshError.Oom) {
+                                                with var tri_disp = try map_err(list_new(Int, tn *% 3), |_| => MeshError.Oom) {
+                                                    with var cl_parent = try map_err(list_new(Int, 32), |_| => MeshError.Oom) {
+                                                        with var cl_disp = try map_err(list_new(Int, 32), |_| => MeshError.Oom) {
+                                                            for i in 0 .. vn {
+                                                                _ = try map_err(list_push(inout v_counts, 0), |_| => MeshError.Oom)
+                                                            }
+                                                            for ti in 0 .. tn {
+                                                                let t = try map_err(list_get(read topo_tris, ti), |_| => MeshError.Oom)
+                                                                let ca0 = unwrap_or(list_get(read v_counts, t.a), 0)
+                                                                _ = list_set(inout v_counts, t.a, ca0 +% 1)
+                                                                let cb0 = unwrap_or(list_get(read v_counts, t.b), 0)
+                                                                _ = list_set(inout v_counts, t.b, cb0 +% 1)
+                                                                let cc0 = unwrap_or(list_get(read v_counts, t.c), 0)
+                                                                _ = list_set(inout v_counts, t.c, cc0 +% 1)
+                                                            }
+                                                            var sum = 0
+                                                            for i in 0 .. vn {
+                                                                _ = try map_err(list_push(inout v_head, sum), |_| => MeshError.Oom)
+                                                                _ = try map_err(list_push(inout v_cursor, sum), |_| => MeshError.Oom)
+                                                                sum = sum +% unwrap_or(list_get(read v_counts, i), 0)
+                                                            }
+                                                            _ = try map_err(list_push(inout v_head, sum), |_| => MeshError.Oom)
+                                                            for i in 0 .. (tn *% 3) {
+                                                                _ = try map_err(list_push(inout v_inc_tri, 0), |_| => MeshError.Oom)
+                                                                _ = try map_err(list_push(inout v_inc_corner, 0), |_| => MeshError.Oom)
+                                                                _ = try map_err(list_push(inout tri_disp, 0), |_| => MeshError.Oom)
+                                                            }
+                                                            for ti in 0 .. tn {
+                                                                let t = try map_err(list_get(read topo_tris, ti), |_| => MeshError.Oom)
+                                                                let ca = unwrap_or(list_get(read v_cursor, t.a), 0)
+                                                                _ = list_set(inout v_inc_tri, ca, ti)
+                                                                _ = list_set(inout v_inc_corner, ca, 0)
+                                                                _ = list_set(inout v_cursor, t.a, ca +% 1)
+                                                                let cb = unwrap_or(list_get(read v_cursor, t.b), 0)
+                                                                _ = list_set(inout v_inc_tri, cb, ti)
+                                                                _ = list_set(inout v_inc_corner, cb, 1)
+                                                                _ = list_set(inout v_cursor, t.b, cb +% 1)
+                                                                let cc_i = unwrap_or(list_get(read v_cursor, t.c), 0)
+                                                                _ = list_set(inout v_inc_tri, cc_i, ti)
+                                                                _ = list_set(inout v_inc_corner, cc_i, 2)
+                                                                _ = list_set(inout v_cursor, t.c, cc_i +% 1)
+                                                            }
+                                                            var bmin = try map_err(list_get(read topo_verts, 0), |_| => MeshError.Oom)
+                                                            var bmax = bmin
+                                                            for vi in 0 .. vn {
+                                                                let vpos = try map_err(list_get(read topo_verts, vi), |_| => MeshError.Oom)
+                                                                bmin = Geometry.vec3_min(bmin, vpos)
+                                                                bmax = Geometry.vec3_max(bmax, vpos)
+                                                                let st = unwrap_or(list_get(read v_head, vi), 0)
+                                                                let en = unwrap_or(list_get(read v_head, vi +% 1), st)
+                                                                let deg = en -% st
+                                                                list_clear(inout cl_parent)
+                                                                list_clear(inout cl_disp)
+                                                                for j in 0 .. deg {
+                                                                    _ = try map_err(list_push(inout cl_parent, j), |_| => MeshError.Oom)
+                                                                    _ = try map_err(list_push(inout cl_disp, -1), |_| => MeshError.Oom)
+                                                                }
+                                                                for a_i in 0 .. deg {
+                                                                    let ta = unwrap_or(list_get(read v_inc_tri, st +% a_i), 0)
+                                                                    let ma = try map_err(list_get(read tri_metas, ta), |_| => MeshError.Oom)
+                                                                    if not ma.mat.flat_shaded {
+                                                                        for b_i in(a_i +% 1) .. deg {
+                                                                            let tb = unwrap_or(list_get(read v_inc_tri, st +% b_i), 0)
+                                                                            let mb = try map_err(list_get(read tri_metas, tb), |_| => MeshError.Oom)
+                                                                            if not mb.mat.flat_shaded and ma.part_id == mb.part_id and Geometry.vec3_dot(ma.normal, mb.normal) >= CREASE_COS_45 {
+                                                                                var ra = a_i
+                                                                                while unwrap_or(list_get(read cl_parent, ra), ra) != ra {
+                                                                                    ra = unwrap_or(list_get(read cl_parent, ra), ra)
+                                                                                }
+                                                                                var rb = b_i
+                                                                                while unwrap_or(list_get(read cl_parent, rb), rb) != rb {
+                                                                                    rb = unwrap_or(list_get(read cl_parent, rb), rb)
+                                                                                }
+                                                                                if ra < rb {
+                                                                                    _ = list_set(inout cl_parent, rb, ra)
+                                                                                } else if rb < ra {
+                                                                                    _ = list_set(inout cl_parent, ra, rb)
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                for j in 0 .. deg {
+                                                                    var rj = j
+                                                                    while unwrap_or(list_get(read cl_parent, rj), rj) != rj {
+                                                                        rj = unwrap_or(list_get(read cl_parent, rj), rj)
+                                                                    }
+                                                                    if unwrap_or(list_get(read cl_disp, rj), -1) < 0 {
+                                                                        var nsum = Geometry.vec3_zero()
+                                                                        var r_sum = 0.0
+                                                                        var g_sum = 0.0
+                                                                        var b_sum = 0.0
+                                                                        var m_cnt = 0
+                                                                        let tj = unwrap_or(list_get(read v_inc_tri, st +% j), 0)
+                                                                        let mj = try map_err(list_get(read tri_metas, tj), |_| => MeshError.Oom)
+                                                                        for k in j .. deg {
+                                                                            var rk = k
+                                                                            while unwrap_or(list_get(read cl_parent, rk), rk) != rk {
+                                                                                rk = unwrap_or(list_get(read cl_parent, rk), rk)
+                                                                            }
+                                                                            if rk == rj {
+                                                                                let tk = unwrap_or(list_get(read v_inc_tri, st +% k), 0)
+                                                                                let mk = try map_err(list_get(read tri_metas, tk), |_| => MeshError.Oom)
+                                                                                nsum = Geometry.vec3_add(nsum, mk.normal)
+                                                                                r_sum = r_sum + mk.mat.r
+                                                                                g_sum = g_sum + mk.mat.g
+                                                                                b_sum = b_sum + mk.mat.b
+                                                                                m_cnt = m_cnt +% 1
+                                                                            }
+                                                                        }
+                                                                        let inv_m = 1.0 / int_to_float(m_cnt)
+                                                                        let snorm = Geometry.safe_norm3(nsum, mj.normal)
+                                                                        let col = Color { r: Geometry.canon_f64(r_sum * inv_m), g: Geometry.canon_f64(g_sum * inv_m), b: Geometry.canon_f64(b_sum * inv_m), a: 1.0 }
+                                                                        let d_idx = list_len(read out_verts)
+                                                                        if d_idx >= MAX_MESH_VERTS {
+                                                                            return err(MeshError.BudgetExceeded)
+                                                                        }
+                                                                        _ = try map_err(list_push(inout out_verts, DisplayVertex { pos: vpos, normal: snorm, color: col, part_id: mj.part_id, flat_shaded: mj.mat.flat_shaded }), |_| => MeshError.Oom)
+                                                                        _ = list_set(inout cl_disp, rj, d_idx)
+                                                                    }
+                                                                    let d_idx = unwrap_or(list_get(read cl_disp, rj), 0)
+                                                                    let tj = unwrap_or(list_get(read v_inc_tri, st +% j), 0)
+                                                                    let cj = unwrap_or(list_get(read v_inc_corner, st +% j), 0)
+                                                                    _ = list_set(inout tri_disp, tj *% 3 +% cj, d_idx)
+                                                                }
+                                                            }
+                                                            for ti in 0 .. tn {
+                                                                let tm = try map_err(list_get(read tri_metas, ti), |_| => MeshError.Oom)
+                                                                let da = unwrap_or(list_get(read tri_disp, ti *% 3), 0)
+                                                                let db = unwrap_or(list_get(read tri_disp, ti *% 3 +% 1), 0)
+                                                                let dc = unwrap_or(list_get(read tri_disp, ti *% 3 +% 2), 0)
+                                                                if da < 0 or da > 4294967295 or db < 0 or db > 4294967295 or dc < 0 or dc > 4294967295 {
+                                                                    return err(MeshError.BudgetExceeded)
+                                                                }
+                                                                if list_len(read out_tris) >= MAX_MESH_TRIS {
+                                                                    return err(MeshError.BudgetExceeded)
+                                                                }
+                                                                _ = try map_err(list_push(inout out_tris, DisplayTri { a: da, b: db, c: dc, part_id: tm.part_id, seam_runner_up: tm.seam_runner_up }), |_| => MeshError.Oom)
+                                                            }
+                                                            let gname = try map_err(bytes_clone(read g.name), |_| => MeshError.Oom)
+                                                            return ok(GroupMeshSpan { group_id: g.group_id, parent_group_id: g.parent_group_id, name: gname, offset: pose.pos, rot: pose.rot, vert_start: vert_start, vert_count: list_len(read out_verts) -% vert_start, tri_start: tri_start, tri_count: list_len(read out_tris) -% tri_start, bounds: Aabb { min: bmin, max: bmax } })
+                                                        } close list_free(take cl_disp)
+                                                    } close list_free(take cl_parent)
+                                                } close list_free(take tri_disp)
+                                            } close list_free(take v_inc_corner)
+                                        } close list_free(take v_inc_tri)
+                                    } close list_free(take v_cursor)
+                                } close list_free(take v_head)
+                            } close list_free(take v_counts)
+                        } close list_free(take tri_metas)
+                    } close list_free(take topo_tris)
+                } close list_free(take topo_verts)
+            } close list_free(take topo_keys)
+        } close list_free(take raw_tris)
+    } close list_free(take raw_verts)
+}
+
+fn append_hash_f64(out: inout ByteBuf, x: Float64) -> Result(Unit, MeshError) {
+    try map_err(buf_append_int(inout out, float_to_bits(Geometry.canon_f64(x))), |_| => MeshError.Oom)
+    return map_err(buf_push_byte(inout out, 44), |_| => MeshError.Oom)
+}
+
+fn compute_mesh_sha256(groups: read List(GroupMeshSpan), verts: read List(DisplayVertex), tris: read List(DisplayTri), grid_res: Int) -> Result(Bytes, MeshError) {
+    with var buf = try map_err(buf_new(4096), |_| => MeshError.Oom) {
+        try map_err(buf_append_slice(inout buf, str_slice("MIST_MESH_V1:")), |_| => MeshError.Oom)
+        try map_err(buf_append_int(inout buf, MESHER_REV), |_| => MeshError.Oom)
+        try map_err(buf_push_byte(inout buf, 58), |_| => MeshError.Oom)
+        try map_err(buf_append_int(inout buf, grid_res), |_| => MeshError.Oom)
+        try map_err(buf_push_byte(inout buf, 124), |_| => MeshError.Oom)
+        let gn = list_len(read groups)
+        for i in 0 .. gn {
+            let g = try map_err(list_get(read groups, i), |_| => MeshError.Oom)
+            try map_err(buf_append_bytes(inout buf, read g.name), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 58), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, g.vert_start), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, g.vert_count), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, g.tri_start), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, g.tri_count), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try append_hash_f64(inout buf, g.offset.x)
+            try append_hash_f64(inout buf, g.offset.y)
+            try append_hash_f64(inout buf, g.offset.z)
+            try append_hash_f64(inout buf, g.rot.x)
+            try append_hash_f64(inout buf, g.rot.y)
+            try append_hash_f64(inout buf, g.rot.z)
+            try append_hash_f64(inout buf, g.rot.w)
+            try map_err(buf_push_byte(inout buf, 59), |_| => MeshError.Oom)
+        }
+        try map_err(buf_append_slice(inout buf, str_slice("|V:")), |_| => MeshError.Oom)
+        let vn = list_len(read verts)
+        for i in 0 .. vn {
+            let v = try map_err(list_get(read verts, i), |_| => MeshError.Oom)
+            try append_hash_f64(inout buf, v.pos.x)
+            try append_hash_f64(inout buf, v.pos.y)
+            try append_hash_f64(inout buf, v.pos.z)
+            try append_hash_f64(inout buf, v.normal.x)
+            try append_hash_f64(inout buf, v.normal.y)
+            try append_hash_f64(inout buf, v.normal.z)
+            try append_hash_f64(inout buf, v.color.r)
+            try append_hash_f64(inout buf, v.color.g)
+            try append_hash_f64(inout buf, v.color.b)
+            try map_err(buf_append_int(inout buf, v.part_id), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 59), |_| => MeshError.Oom)
+        }
+        try map_err(buf_append_slice(inout buf, str_slice("|T:")), |_| => MeshError.Oom)
+        let tn = list_len(read tris)
+        for i in 0 .. tn {
+            let t = try map_err(list_get(read tris, i), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, t.a), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, t.b), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, t.c), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, t.part_id), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 44), |_| => MeshError.Oom)
+            try map_err(buf_append_int(inout buf, t.seam_runner_up), |_| => MeshError.Oom)
+            try map_err(buf_push_byte(inout buf, 59), |_| => MeshError.Oom)
+        }
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => MeshError.Oom)
+        return map_err(Crypto.sha256_hex(sl), |_| => MeshError.Oom)
+    } close buf_free(take buf)
+}
+
+pub fn extract_model(mdl: read SdfModel, res: Int, workers: Int) -> Result(ExtractedModel, MeshError) {
+    if res < 8 or res > MAX_GRID_DIM {
+        return err(MeshError.InvalidResolution)
+    }
+    let gn = Sdf.model_group_count(read mdl)
+    let pn = Sdf.model_part_count(read mdl)
+    if gn == 0 {
+        return err(MeshError.EmptyMesh)
+    }
+    let recipe_sha = try map_err(Sdf.model_recipe_sha256(read mdl), |_| => MeshError.Oom)
+    with nodes = try map_err(Sdf.model_clone_nodes(read mdl), |_| => MeshError.Oom) {
+        var groups = try map_err(list_new(GroupMeshSpan, gn), |_| => MeshError.Oom)
+        match list_new(Bytes, pn) {
+            err(_) => {
+                list_free(take groups)
+                return err(MeshError.Oom)
+            }
+            ok(pp0) => {
+                var part_paths = pp0
+                match list_new(DisplayVertex, 1024) {
+                    err(_) => {
+                        list_free(take part_paths)
+                        list_free(take groups)
+                        return err(MeshError.Oom)
+                    }
+                    ok(vs0) => {
+                        var verts = vs0
+                        match list_new(DisplayTri, 1024) {
+                            err(_) => {
+                                list_free(take verts)
+                                list_free(take part_paths)
+                                list_free(take groups)
+                                return err(MeshError.Oom)
+                            }
+                            ok(ts0) => {
+                                var tris = ts0
+                                var fail = false
+                                var fail_err = MeshError.Oom
+                                for pi in 0 .. pn {
+                                    if not fail {
+                                        match Sdf.model_part_at(read mdl, pi) {
+                                            err(_) => {
+                                                fail = true
+                                                fail_err = MeshError.Oom
+                                            }
+                                            ok(pm) => {
+                                                match bytes_clone(read pm.path) {
+                                                    err(_) => {
+                                                        fail = true
+                                                        fail_err = MeshError.Oom
+                                                    }
+                                                    ok(pc) => {
+                                                        if not is_ok(list_push(inout part_paths, pc)) {
+                                                            fail = true
+                                                            fail_err = MeshError.Oom
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                var tv = 0
+                                var tt = 0
+                                for gi in 0 .. gn {
+                                    if not fail {
+                                        match extract_one_group_with_nodes(read nodes, read mdl, gi, res, workers, inout verts, inout tris, inout tv, inout tt) {
+                                            err(e) => {
+                                                fail = true
+                                                fail_err = e
+                                            }
+                                            ok(span) => {
+                                                if not is_ok(list_push(inout groups, span)) {
+                                                    fail = true
+                                                    fail_err = MeshError.Oom
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if fail {
+                                    list_free(take tris)
+                                    list_free(take verts)
+                                    list_free(take part_paths)
+                                    list_free(take groups)
+                                    return err(fail_err)
+                                }
+                                match compute_mesh_sha256(read groups, read verts, read tris, res) {
+                                    err(e) => {
+                                        list_free(take tris)
+                                        list_free(take verts)
+                                        list_free(take part_paths)
+                                        list_free(take groups)
+                                        return err(e)
+                                    }
+                                    ok(msha) => {
+                                        return ok(ExtractedModel { groups: groups, part_paths: part_paths, verts: verts, tris: tris, recipe_sha256: recipe_sha, mesh_sha256: msha, grid_res: res, total_topo_verts: tv, total_topo_tris: tt })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } close list_free(take nodes)
+}
+
+test "mesher 1-worker vs 4-worker byte identical manifold carved arch and saddle" {
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                let m_stone = Sdf.default_material()
+                match Sdf.begin_group(inout b, "arch", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()) {
+                    err(_) => {
+                        expect(sim_is_active())
+                    }
+                    ok(g0) => {
+                        match Sdf.rounded_box(inout b, "arch/body", true, 1.4, 1.0, 0.8, 0.12, m_stone) {
+                            err(_) => {
+                                expect(sim_is_active())
+                            }
+                            ok(base) => {
+                                match Sdf.cylinder(inout b, "", false, 0.55, 1.2, m_stone) {
+                                    err(_) => {
+                                        expect(sim_is_active())
+                                    }
+                                    ok(cut0) => {
+                                        match Sdf.rotate(inout b, cut0, Geometry.quat_from_axis_angle(Geometry.vec3(1.0, 0.0, 0.0), HALF_PI)) {
+                                            err(_) => {
+                                                expect(sim_is_active())
+                                            }
+                                            ok(cut1) => {
+                                                match Sdf.translate(inout b, cut1, Geometry.vec3(0.0, -0.45, 0.0)) {
+                                                    err(_) => {
+                                                        expect(sim_is_active())
+                                                    }
+                                                    ok(cut2) => {
+                                                        match Sdf.op_subtract(inout b, base, cut2) {
+                                                            err(_) => {
+                                                                expect(sim_is_active())
+                                                            }
+                                                            ok(carved) => {
+                                                                match Sdf.sphere(inout b, "arch/orb_a", true, 0.5, m_stone) {
+                                                                    err(_) => {
+                                                                        expect(sim_is_active())
+                                                                    }
+                                                                    ok(oa0) => {
+                                                                        match Sdf.translate(inout b, oa0, Geometry.vec3(-0.7, 1.25, -0.35)) {
+                                                                            err(_) => {
+                                                                                expect(sim_is_active())
+                                                                            }
+                                                                            ok(oa) => {
+                                                                                match Sdf.sphere(inout b, "arch/orb_b", true, 0.5, m_stone) {
+                                                                                    err(_) => {
+                                                                                        expect(sim_is_active())
+                                                                                    }
+                                                                                    ok(ob0) => {
+                                                                                        match Sdf.translate(inout b, ob0, Geometry.vec3(0.7, 1.25, 0.35)) {
+                                                                                            err(_) => {
+                                                                                                expect(sim_is_active())
+                                                                                            }
+                                                                                            ok(ob) => {
+                                                                                                match Sdf.op_union(inout b, carved, oa) {
+                                                                                                    err(_) => {
+                                                                                                        expect(sim_is_active())
+                                                                                                    }
+                                                                                                    ok(u1) => {
+                                                                                                        match Sdf.op_union(inout b, u1, ob) {
+                                                                                                            err(_) => {
+                                                                                                                expect(sim_is_active())
+                                                                                                            }
+                                                                                                            ok(root) => {
+                                                                                                                if is_ok(Sdf.set_group_root(inout b, g0, root)) {
+                                                                                                                    match Sdf.compile_model(read b) {
+                                                                                                                        err(_) => {
+                                                                                                                            expect(sim_is_active())
+                                                                                                                        }
+                                                                                                                        ok(mdl0) => {
+                                                                                                                            with mdl = mdl0 {
+                                                                                                                                match extract_model(read mdl, GRID_SIM, 1) {
+                                                                                                                                    err(e1) => {
+                                                                                                                                        expect(sim_is_active())
+                                                                                                                                        expect(Eq.eq(read e1, read MeshError.Oom))
+                                                                                                                                    }
+                                                                                                                                    ok(m1_0) => {
+                                                                                                                                        with m1 = m1_0 {
+                                                                                                                                            match extract_model(read mdl, GRID_SIM, 4) {
+                                                                                                                                                err(e4) => {
+                                                                                                                                                    expect(sim_is_active())
+                                                                                                                                                    expect(Eq.eq(read e4, read MeshError.Oom))
+                                                                                                                                                }
+                                                                                                                                                ok(m4_0) => {
+                                                                                                                                                    with m4 = m4_0 {
+                                                                                                                                                        expect(extracted_vert_count(read m1) > 20)
+                                                                                                                                                        expect(extracted_tri_count(read m1) > 20)
+                                                                                                                                                        expect_eq(extracted_vert_count(read m1), extracted_vert_count(read m4))
+                                                                                                                                                        expect_eq(extracted_tri_count(read m1), extracted_tri_count(read m4))
+                                                                                                                                                        expect(bytes_eq(read m1.mesh_sha256, read m4.mesh_sha256))
+                                                                                                                                                        let vn = extracted_vert_count(read m1)
+                                                                                                                                                        for vi in 0 .. vn {
+                                                                                                                                                            let v1 = unwrap_or(list_get(read m1.verts, vi), DisplayVertex { pos: Geometry.vec3_zero(), normal: Geometry.vec3_zero(), color: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, part_id: 0, flat_shaded: false })
+                                                                                                                                                            let v4 = unwrap_or(list_get(read m4.verts, vi), DisplayVertex { pos: Geometry.vec3_zero(), normal: Geometry.vec3_zero(), color: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, part_id: 0, flat_shaded: false })
+                                                                                                                                                            expect(Eq.eq(read v1, read v4))
+                                                                                                                                                        }
+                                                                                                                                                        let tn = extracted_tri_count(read m1)
+                                                                                                                                                        for ti in 0 .. tn {
+                                                                                                                                                            let t1 = unwrap_or(list_get(read m1.tris, ti), DisplayTri { a: 0, b: 0, c: 0, part_id: 0, seam_runner_up: 0 })
+                                                                                                                                                            let t4 = unwrap_or(list_get(read m4.tris, ti), DisplayTri { a: 0, b: 0, c: 0, part_id: 0, seam_runner_up: 0 })
+                                                                                                                                                            expect(Eq.eq(read t1, read t4))
+                                                                                                                                                        }
+                                                                                                                                                    } close free_extracted_model(take m4)
+                                                                                                                                                }
+                                                                                                                                            }
+                                                                                                                                        } close free_extracted_model(take m1)
+                                                                                                                                    }
+                                                                                                                                }
+                                                                                                                            } close Sdf.free_model(take mdl)
+                                                                                                                        }
+                                                                                                                    }
+                                                                                                                } else {
+                                                                                                                    expect(sim_is_active())
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } close Sdf.free_builder(take b)
+        }
+    }
+}
+
+test "mesher negative empty precheck and post-provenance cell-centered under-resolved gate" {
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                let m = Sdf.default_material()
+                if is_ok(Sdf.begin_group(inout b, "empty_g", -1, "", Geometry.vec3_zero(), Geometry.quat_identity())) {
+                    match Sdf.sphere(inout b, "a", false, 1.0, m) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(s1) => {
+                            match Sdf.sphere(inout b, "", false, 2.0, m) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(cut) => {
+                                    match Sdf.op_subtract(inout b, s1, cut) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(empt) => {
+                                            if is_ok(Sdf.set_group_root(inout b, 0, empt)) {
+                                                match Sdf.compile_model(read b) {
+                                                    err(_) => {
+                                                        expect(sim_is_active())
+                                                    }
+                                                    ok(mdl0) => {
+                                                        with mdl = mdl0 {
+                                                            match extract_model(read mdl, GRID_SIM, 4) {
+                                                                ok(em) => {
+                                                                    free_extracted_model(take em)
+                                                                    expect(false)
+                                                                }
+                                                                err(e) => {
+                                                                    if Eq.eq(read e, read MeshError.Oom) {
+                                                                        expect(sim_is_active())
+                                                                    } else {
+                                                                        expect(Eq.eq(read e, read MeshError.EmptyMesh))
+                                                                    }
+                                                                }
+                                                            }
+                                                        } close Sdf.free_model(take mdl)
+                                                    }
+                                                }
+                                            } else {
+                                                expect(sim_is_active())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close Sdf.free_builder(take b)
+        }
+    }
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                let m = Sdf.default_material()
+                if is_ok(Sdf.begin_group(inout b, "thin_g", -1, "", Geometry.vec3_zero(), Geometry.quat_identity())) {
+                    match Sdf.rounded_box(inout b, "main", true, 5.0, 5.0, 5.0, 0.2, m) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(big) => {
+                            match Sdf.sphere(inout b, "tiny", true, 0.1, m) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(tiny0) => {
+                                    match Sdf.translate(inout b, tiny0, Geometry.vec3(5.2, 0.0, 0.0)) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(tiny) => {
+                                            match Sdf.op_union(inout b, big, tiny) {
+                                                err(_) => {
+                                                    expect(sim_is_active())
+                                                }
+                                                ok(rt) => {
+                                                    if is_ok(Sdf.set_group_root(inout b, 0, rt)) {
+                                                        match Sdf.compile_model(read b) {
+                                                            err(_) => {
+                                                                expect(sim_is_active())
+                                                            }
+                                                            ok(mdl0) => {
+                                                                with mdl = mdl0 {
+                                                                    match extract_model(read mdl, GRID_SIM, 1) {
+                                                                        ok(em) => {
+                                                                            free_extracted_model(take em)
+                                                                            expect(false)
+                                                                        }
+                                                                        err(e) => {
+                                                                            if Eq.eq(read e, read MeshError.Oom) {
+                                                                                expect(sim_is_active())
+                                                                            } else {
+                                                                                expect(Eq.eq(read e, read MeshError.UnderResolved))
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } close Sdf.free_model(take mdl)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        expect(sim_is_active())
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close Sdf.free_builder(take b)
+        }
+    }
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                let m = Sdf.default_material()
+                if is_ok(Sdf.begin_group(inout b, "cc_neg", -1, "", Geometry.vec3_zero(), Geometry.quat_identity())) {
+                    match Sdf.rounded_box(inout b, "body", true, 1.5, 2.0, 2.0, 0.1, m) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(body0) => {
+                            match Sdf.translate(inout b, body0, Geometry.vec3(-3.5, 0.0, 0.0)) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(body) => {
+                                    match Sdf.sphere(inout b, "pin_miss", true, 0.8, m) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(pin0) => {
+                                            match Sdf.translate(inout b, pin0, Geometry.vec3(0.5, 0.5, 0.5)) {
+                                                err(_) => {
+                                                    expect(sim_is_active())
+                                                }
+                                                ok(pin) => {
+                                                    match Sdf.rounded_box(inout b, "anchor", true, 1.0, 1.0, 1.0, 0.1, m) {
+                                                        err(_) => {
+                                                            expect(sim_is_active())
+                                                        }
+                                                        ok(anc0) => {
+                                                            match Sdf.translate(inout b, anc0, Geometry.vec3(4.0, 0.0, 0.0)) {
+                                                                err(_) => {
+                                                                    expect(sim_is_active())
+                                                                }
+                                                                ok(anc) => {
+                                                                    match Sdf.op_union(inout b, body, anc) {
+                                                                        err(_) => {
+                                                                            expect(sim_is_active())
+                                                                        }
+                                                                        ok(ba) => {
+                                                                            match Sdf.op_union(inout b, ba, pin) {
+                                                                                err(_) => {
+                                                                                    expect(sim_is_active())
+                                                                                }
+                                                                                ok(rt) => {
+                                                                                    if is_ok(Sdf.set_group_root(inout b, 0, rt)) {
+                                                                                        match Sdf.compile_model(read b) {
+                                                                                            err(_) => {
+                                                                                                expect(sim_is_active())
+                                                                                            }
+                                                                                            ok(mdl0) => {
+                                                                                                with mdl = mdl0 {
+                                                                                                    match extract_model(read mdl, GRID_SIM, 1) {
+                                                                                                        ok(em) => {
+                                                                                                            free_extracted_model(take em)
+                                                                                                            expect(false)
+                                                                                                        }
+                                                                                                        err(e) => {
+                                                                                                            if Eq.eq(read e, read MeshError.Oom) {
+                                                                                                                expect(sim_is_active())
+                                                                                                            } else {
+                                                                                                                expect(Eq.eq(read e, read MeshError.UnderResolved))
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                } close Sdf.free_model(take mdl)
+                                                                                            }
+                                                                                        }
+                                                                                    } else {
+                                                                                        expect(sim_is_active())
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close Sdf.free_builder(take b)
+        }
+    }
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                let m = Sdf.default_material()
+                if is_ok(Sdf.begin_group(inout b, "cc_pos", -1, "", Geometry.vec3_zero(), Geometry.quat_identity())) {
+                    match Sdf.rounded_box(inout b, "body", true, 1.5, 2.0, 2.0, 0.1, m) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(body0) => {
+                            match Sdf.translate(inout b, body0, Geometry.vec3(-3.5, 0.0, 0.0)) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(body) => {
+                                    match Sdf.sphere(inout b, "pin_hit", true, 0.8, m) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(pin0) => {
+                                            match Sdf.translate(inout b, pin0, Geometry.vec3(0.0, 0.0, 0.0)) {
+                                                err(_) => {
+                                                    expect(sim_is_active())
+                                                }
+                                                ok(pin) => {
+                                                    match Sdf.rounded_box(inout b, "anchor", true, 1.0, 1.0, 1.0, 0.1, m) {
+                                                        err(_) => {
+                                                            expect(sim_is_active())
+                                                        }
+                                                        ok(anc0) => {
+                                                            match Sdf.translate(inout b, anc0, Geometry.vec3(4.0, 0.0, 0.0)) {
+                                                                err(_) => {
+                                                                    expect(sim_is_active())
+                                                                }
+                                                                ok(anc) => {
+                                                                    match Sdf.op_union(inout b, body, anc) {
+                                                                        err(_) => {
+                                                                            expect(sim_is_active())
+                                                                        }
+                                                                        ok(ba) => {
+                                                                            match Sdf.op_union(inout b, ba, pin) {
+                                                                                err(_) => {
+                                                                                    expect(sim_is_active())
+                                                                                }
+                                                                                ok(rt) => {
+                                                                                    if is_ok(Sdf.set_group_root(inout b, 0, rt)) {
+                                                                                        match Sdf.compile_model(read b) {
+                                                                                            err(_) => {
+                                                                                                expect(sim_is_active())
+                                                                                            }
+                                                                                            ok(mdl0) => {
+                                                                                                with mdl = mdl0 {
+                                                                                                    match extract_model(read mdl, GRID_SIM, 4) {
+                                                                                                        err(e) => {
+                                                                                                            expect(sim_is_active())
+                                                                                                            expect(Eq.eq(read e, read MeshError.Oom))
+                                                                                                        }
+                                                                                                        ok(em0) => {
+                                                                                                            with em = em0 {
+                                                                                                                expect(extracted_tri_count(read em) > 10)
+                                                                                                            } close free_extracted_model(take em)
+                                                                                                        }
+                                                                                                    }
+                                                                                                } close Sdf.free_model(take mdl)
+                                                                                            }
+                                                                                        }
+                                                                                    } else {
+                                                                                        expect(sim_is_active())
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close Sdf.free_builder(take b)
+        }
+    }
+}
+
+test "mesher crease splitting diagonal saddle and manifold validator negatives" {
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var b = b0 {
+                let m = Sdf.default_material()
+                if is_ok(Sdf.begin_group(inout b, "saddle", -1, "", Geometry.vec3_zero(), Geometry.quat_identity())) {
+                    match Sdf.rounded_box(inout b, "box_a", true, 1.5, 1.5, 1.5, 0.0, m) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(ba0) => {
+                            match Sdf.translate(inout b, ba0, Geometry.vec3(-1.45, -1.45, 0.0)) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(ba) => {
+                                    match Sdf.rounded_box(inout b, "box_b", true, 1.5, 1.5, 1.5, 0.0, m) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(bb0) => {
+                                            match Sdf.translate(inout b, bb0, Geometry.vec3(1.45, 1.45, 0.0)) {
+                                                err(_) => {
+                                                    expect(sim_is_active())
+                                                }
+                                                ok(bb) => {
+                                                    match Sdf.op_union(inout b, ba, bb) {
+                                                        err(_) => {
+                                                            expect(sim_is_active())
+                                                        }
+                                                        ok(rt) => {
+                                                            if is_ok(Sdf.set_group_root(inout b, 0, rt)) {
+                                                                match Sdf.compile_model(read b) {
+                                                                    err(_) => {
+                                                                        expect(sim_is_active())
+                                                                    }
+                                                                    ok(mdl0) => {
+                                                                        with mdl = mdl0 {
+                                                                            match extract_model(read mdl, GRID_SIM, 1) {
+                                                                                err(e1) => {
+                                                                                    expect(sim_is_active())
+                                                                                    expect(Eq.eq(read e1, read MeshError.Oom))
+                                                                                }
+                                                                                ok(m1_0) => {
+                                                                                    with m1 = m1_0 {
+                                                                                        match extract_model(read mdl, GRID_SIM, 4) {
+                                                                                            err(e4) => {
+                                                                                                expect(sim_is_active())
+                                                                                                expect(Eq.eq(read e4, read MeshError.Oom))
+                                                                                            }
+                                                                                            ok(m4_0) => {
+                                                                                                with m4 = m4_0 {
+                                                                                                    expect(bytes_eq(read m1.mesh_sha256, read m4.mesh_sha256))
+                                                                                                    expect(extracted_vert_count(read m1) > extracted_total_topo_verts(read m1))
+                                                                                                } close free_extracted_model(take m4)
+                                                                                            }
+                                                                                        }
+                                                                                    } close free_extracted_model(take m1)
+                                                                                }
+                                                                            }
+                                                                        } close Sdf.free_model(take mdl)
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                expect(sim_is_active())
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    expect(sim_is_active())
+                }
+            } close Sdf.free_builder(take b)
+        }
+    }
+    match list_new(Vec3, 4) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(v0) => {
+            with var vs = v0 {
+                match list_new(TopoTri, 2) {
+                    err(_) => {
+                        expect(sim_is_active())
+                    }
+                    ok(t0) => {
+                        with var ts = t0 {
+                            if is_ok(list_push(inout vs, Geometry.vec3(0.0, 0.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(1.0, 0.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(0.0, 1.0, 0.0))) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 1, c: 2 })) {
+                                match validate_manifold(read vs, read ts) {
+                                    ok(_) => {
+                                        expect(false)
+                                    }
+                                    err(e) => {
+                                        if Eq.eq(read e, read MeshError.Oom) {
+                                            expect(sim_is_active())
+                                        } else {
+                                            expect(Eq.eq(read e, read MeshError.NonManifold))
+                                        }
+                                    }
+                                }
+                            } else {
+                                expect(sim_is_active())
+                            }
+                        } close list_free(take ts)
+                    }
+                }
+            } close list_free(take vs)
+        }
+    }
+    match list_new(Vec3, 7) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(v0) => {
+            with var vs = v0 {
+                match list_new(TopoTri, 8) {
+                    err(_) => {
+                        expect(sim_is_active())
+                    }
+                    ok(t0) => {
+                        with var ts = t0 {
+                            if is_ok(list_push(inout vs, Geometry.vec3(0.0, 0.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(1.0, 0.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(0.0, 1.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(0.0, 0.0, 1.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(-1.0, 0.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(0.0, -1.0, 0.0))) and
+                            is_ok(list_push(inout vs, Geometry.vec3(0.0, 0.0, -1.0))) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 2, c: 1 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 1, c: 3 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 3, c: 2 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 1, b: 2, c: 3 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 4, c: 5 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 5, c: 6 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 0, b: 6, c: 4 })) and
+                            is_ok(list_push(inout ts, TopoTri { a: 4, b: 6, c: 5 })) {
+                                match validate_manifold(read vs, read ts) {
+                                    ok(_) => {
+                                        expect(false)
+                                    }
+                                    err(e) => {
+                                        if Eq.eq(read e, read MeshError.Oom) {
+                                            expect(sim_is_active())
+                                        } else {
+                                            expect(Eq.eq(read e, read MeshError.NonManifold))
+                                        }
+                                    }
+                                }
+                            } else {
+                                expect(sim_is_active())
+                            }
+                        } close list_free(take ts)
+                    }
+                }
+            } close list_free(take vs)
+        }
+    }
+}
