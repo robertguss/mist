@@ -1,0 +1,8170 @@
+{
+  "schema_version": 1,
+  "state_schema_version": 1,
+  "name": "courier_600",
+  "scene_path": "scenes/island.scene.json",
+  "tick_count": 600,
+  "keyframe_interval": 60,
+  "inputs": [
+    {
+      "count": 90,
+      "move_x": 1000,
+      "move_z": 0,
+      "buttons": 0
+    },
+    {
+      "count": 10,
+      "move_x": 1000,
+      "move_z": 0,
+      "buttons": 1
+    },
+    {
+      "count": 140,
+      "move_x": 1000,
+      "move_z": 0,
+      "buttons": 0
+    },
+    {
+      "count": 10,
+      "move_x": 500,
+      "move_z": -500,
+      "buttons": 1
+    },
+    {
+      "count": 350,
+      "move_x": 0,
+      "move_z": 0,
+      "buttons": 0
+    }
+  ],
+  "tick_digests_64": [
+    "1570dc8cde8c5b54",
+    "cb4ceadc6233bdc4",
+    "512b6bf7f88ad149",
+    "21b07e4b96105094",
+    "2a261a8784c038ab",
+    "fb8388459833da70",
+    "b4e581a1d735a2a5",
+    "7e75f5c21b6b51f6",
+    "d51a18c079cfdfd0",
+    "81a1f9d971127252",
+    "c550a1d244264581",
+    "e1b402d604c53aae",
+    "4e588029a3465ff7",
+    "356844b4c8c7addd",
+    "d058e8010909fdbc",
+    "fb2f7da986c593bb",
+    "2b009798b342ee88",
+    "bec87d4b533cf1f0",
+    "8199702653980cb7",
+    "623bddc98ec7750b",
+    "d9311639a916cfd0",
+    "4e046af317b23431",
+    "752e104d0cbbfe81",
+    "9f31939cfa3a4a78",
+    "27055958baac7b6a",
+    "a47802521e5925d6",
+    "3a2878e3a8f53c43",
+    "74ba5054206186f4",
+    "7b94c9490715f3c5",
+    "c1e436c6dcee4158",
+    "d4586f24f508c5b7",
+    "5b25b7b412312267",
+    "174a8b4ff3652ff7",
+    "0f2773e3656db515",
+    "ddf1b540da8bb9fe",
+    "f71c64baee9fd864",
+    "d4c4c1b1ddf99b21",
+    "b0059a52e2d7938b",
+    "c5f0125a9fe8c8e6",
+    "f2d9fe5e209c3f9b",
+    "ae80bb2f44d11a87",
+    "268b64b8758495c9",
+    "b4e148e54339aa33",
+    "78a05f7ad2d3c5f1",
+    "48f627b1eb64d8dd",
+    "41395728c0686873",
+    "0d44f288f5c5cec5",
+    "695b9a75953f64bf",
+    "8ff59b6b6b32f318",
+    "bc0ababb373223d5",
+    "310a5c5a3b690a62",
+    "240a9000556a23a9",
+    "85d8237a2514b60d",
+    "26e39fa8b4e4b7df",
+    "3f06efbfc1d589d0",
+    "c1a11840b472d469",
+    "3aa905315b656447",
+    "4caeb4dfdb0f62f2",
+    "1ac16e5b8db23e58",
+    "84bda555dcb689e1",
+    "a43657c3e6d937fc",
+    "e148d8789370af61",
+    "d5e113e708061e2b",
+    "236085783300e875",
+    "e2357232fa53156a",
+    "3cbf995a2b826227",
+    "750f4fbba9759a1a",
+    "01a5a3c350c54256",
+    "61b84933fc61c479",
+    "b968af4fa6fe12b6",
+    "82a47ea262311751",
+    "d1b32a1ae2271a2a",
+    "7e525204a3c2a61c",
+    "171248bf4f1ce63d",
+    "f3ea9edf45c6daa2",
+    "5060456ce4dcd657",
+    "eac9123e6c7950d4",
+    "ddd749d742f2bc08",
+    "60dae0c6ae9cde4a",
+    "e7e685cd179d7b53",
+    "7e160989501d6597",
+    "fca70c62e9b124b7",
+    "bcaf1e10667c6dda",
+    "1bc058e8a66b4f8e",
+    "1c2fd71b9adf6fe6",
+    "5d8d5bf3267c7bfb",
+    "2ea7c847a80def19",
+    "b8f40e3c19d18f4a",
+    "4e0fe11ce9ba3efb",
+    "134b9971d5b691f6",
+    "c6ed06e8b6609eff",
+    "5850a0b0d14e9d3c",
+    "22e9afd69b27e541",
+    "7cff2fce5c930be7",
+    "ee8fc2e9567cc614",
+    "549ea678d431f1af",
+    "0e971a730fce093e",
+    "2c20e8b7bb01022b",
+    "0dbd3242521fc16f",
+    "e2e8d473bb207a96",
+    "6009715c3bf65405",
+    "425ba055e5e79b7c",
+    "af120cd3951a4702",
+    "f705eb72eb29c895",
+    "f5bc53aa0f58b9cf",
+    "b57bcec2c5e4a342",
+    "1da3656c7194d0b4",
+    "31aaeb0127b59f56",
+    "c1265f1051d85d7a",
+    "0dec9309354c5ef7",
+    "aac6f8bee3db9b8d",
+    "41f420a2bf6bb82f",
+    "f856a12036938311",
+    "06ba0675f4efa0ed",
+    "8267278a5eb78460",
+    "f7bf332c9615ae38",
+    "e4000df36172dfa2",
+    "354c76628f38bca7",
+    "310916934aa8813e",
+    "3d7a5a5d9c429c64",
+    "beb27829988f09ef",
+    "f3302bfe1e0b140d",
+    "04375e561330fc56",
+    "ae66b63057c49f8d",
+    "59aae88eea950e9c",
+    "2b8be22c62816d07",
+    "7d87eab8bc04dc58",
+    "1557600210ab0fcd",
+    "34988dae2498cdbf",
+    "4e8cfa2db89cc204",
+    "539628e75232cbd3",
+    "39ca6c9ee2a8045e",
+    "49e7cd2221a37391",
+    "51729d4eef3c2f28",
+    "dd7348ae53169377",
+    "4d47c56923665266",
+    "2c922bca3e380865",
+    "d7c5be2fd4be3720",
+    "3b7bf6314f1b4e04",
+    "14ee7199ba811584",
+    "2864dbbaee83028b",
+    "21ee413d2c351f50",
+    "0bfc38ba9597e040",
+    "055485d3a496897e",
+    "b19458f97af869d8",
+    "19ffbb4d8633623d",
+    "5d87f9b9179a8c4f",
+    "4d8cada5c3999c59",
+    "5dd315465939fb89",
+    "7d6e28eab8e23476",
+    "79022e4c496ce661",
+    "65e369c406d35f7b",
+    "0571a962064a8ddf",
+    "f576f533443e6946",
+    "00a18609e80eabd7",
+    "15d837e6df9a51a0",
+    "b465586d55035be0",
+    "a2e7b2828ce8ea1a",
+    "de6f71b005dbad0e",
+    "5c7c018d7db8d36d",
+    "200babaf1adc485a",
+    "db3f50b8c58a3415",
+    "0821af91e33e50d4",
+    "5a360ef8bf7e4ce6",
+    "6735ff4c9af83b11",
+    "34e95f67141a8cf2",
+    "7e8faeb96bde4f71",
+    "2d50908eb34199f5",
+    "591ff94208773c58",
+    "98654e7b8ef665f4",
+    "7da2ec16bcaea163",
+    "3465abffb7abc3a7",
+    "7993db34d6021efb",
+    "81c6e0d8d4ae04d9",
+    "5845d97df25c8b2a",
+    "44f1850518a23496",
+    "e58ba82bec2c170e",
+    "74cdb68a053edbe5",
+    "a542e5b1f948a8c4",
+    "7d22186aded78713",
+    "31405480b5f598a1",
+    "362136a11e4a377c",
+    "10baa897ca884785",
+    "f348e8ae55e4a437",
+    "a06aa7f1acbb1e03",
+    "82ca374e5720e243",
+    "d1139044d7287ae4",
+    "5bec25d147cffddf",
+    "1ccde10fd069a7ab",
+    "b38d1db5df51a741",
+    "cf9725b6b1db5ba5",
+    "ee1f7d3dc1bf36f4",
+    "da325c349ea72861",
+    "74336d68778905d4",
+    "99ef5f7f37895267",
+    "cd8f5e05af54868d",
+    "e8dcf24d3ca7a552",
+    "d263abfce68aabb5",
+    "198421235b24d4b0",
+    "bcf6d552393e987c",
+    "b30f569293909b44",
+    "b1abaa0795b97486",
+    "b34b3b853c918d49",
+    "0e8b41aef95ed06c",
+    "4e6691028a898806",
+    "71601b34e6f747c2",
+    "41084ecc9517bb8e",
+    "a6ceb485a7b1b2ea",
+    "9b654932e6c936bd",
+    "49e296292f1ceeac",
+    "94829527abd38553",
+    "03af1ff1ae28dfc3",
+    "6ad9eef8dcf6b282",
+    "62b02feff16c966b",
+    "b7822507c113dd40",
+    "ecf861af76e6c0a3",
+    "205dcf350d0ded6b",
+    "f60743b775344e58",
+    "6a724749a820846f",
+    "6b19916bcfacfd59",
+    "90eb45e00c34f058",
+    "0f6f6d553e0a876a",
+    "d185760d4602ee47",
+    "a67ff2fc8d1ec3d6",
+    "a586292d04b597b2",
+    "b01013bc24f00a9f",
+    "86ad619db273bbf9",
+    "e73935c914e39728",
+    "c3bdb278da707929",
+    "fca73e245c29ebda",
+    "4669de5544b3aa4f",
+    "cf1b4385560b8759",
+    "15146d3bbf84fbe2",
+    "5266db6e3901f6f2",
+    "80d12f3d95e3b286",
+    "980d86fcfd0e4b62",
+    "06f40f889c674f18",
+    "a584d80bb07eb4bc",
+    "5d8b21ce6cf21b00",
+    "4f54855793fd0a60",
+    "df1a394687c85653",
+    "78d70375146a3540",
+    "03e2178c2045e2fb",
+    "4563b0bbe2c80a4f",
+    "da49908ab78d6ed0",
+    "2f138dbf7daaa060",
+    "72f372b1adf211c5",
+    "be1f277744f995a0",
+    "6359cdd939227387",
+    "2b963c2bb0534838",
+    "23d436c84752010c",
+    "514e98a60ae33890",
+    "029a49784e3641c2",
+    "253fb6320a385f57",
+    "674fdb60245c4035",
+    "b4c9304064093fa8",
+    "00e237d6452b08be",
+    "a978abfee8717267",
+    "4fdebed31f43b906",
+    "15ec9903fe572fa8",
+    "0e267f1038d367fa",
+    "030180aa31edf6a6",
+    "61b6069e56f66a66",
+    "b9d2de5abf3e220a",
+    "d5c185f0fa9fd776",
+    "c56aa7c0610ec548",
+    "4376d10aab6a4b84",
+    "d0bb37b55c9d9d77",
+    "904e1d6c814299c3",
+    "1f4b062ee9552c65",
+    "1fbbfcb4c2473840",
+    "efa24af2c69195a6",
+    "ec5a9bc77801b1b5",
+    "4709ab5ddd31e720",
+    "99cdd7d3867aaf43",
+    "b771f506dc6ea694",
+    "3fa8087d769a102d",
+    "ff32ddf9cd7d47c1",
+    "3b9b84ceca3c0ff4",
+    "2f28afc6ef52cae6",
+    "a91d2b2f42052eb5",
+    "dbe68fdd2f803f84",
+    "3b9db7253da1c431",
+    "6f5d25207f1b91de",
+    "76199d37d4a8291e",
+    "58a830b139194f08",
+    "4541635bb9056695",
+    "96b3b3e6f87c7111",
+    "3d6747ced1078d67",
+    "8d9551f8050ddfe8",
+    "09cb93b6baaa3681",
+    "1bca36a5b363407a",
+    "6e04377cb79de0db",
+    "f30f4c74d71c8549",
+    "bb549c5b0a15fbca",
+    "334bd60192380c30",
+    "4b2c4fc6c771a793",
+    "c82f2fa7f8dfc0ca",
+    "8c9b35d77ce82911",
+    "ddfa1930e330d871",
+    "0a0b4fa02f4d0475",
+    "9528d4a3d7263ecc",
+    "a3ab86a920eddcc5",
+    "9653ae47548011f3",
+    "9ec21cab29ebeaac",
+    "e4c74a9d74db6900",
+    "3c4bb46c34f3f0f7",
+    "1b3ef72c72d57220",
+    "00c2af9e1c7f160f",
+    "8a3a6bbb15af2758",
+    "db3e8d65cccad03b",
+    "2b4a3917e55371b1",
+    "03ea9091ebf7d5c6",
+    "e78a2071725dacc7",
+    "0c642dc73fe52f39",
+    "1d71eb3ee5b95302",
+    "cbe95859a9d40d76",
+    "c30c46ce783d303d",
+    "67a9fe2b6b9e9d89",
+    "40a4ba66362583cf",
+    "3e605af0403bd9d9",
+    "7a772d7e4e913aa8",
+    "ed40a5f184380453",
+    "556eee2a79935c34",
+    "5f564f50acdb90b9",
+    "99eb6c70fd117c4f",
+    "82771bf3194d0929",
+    "256adfd0e5393f1d",
+    "656a2bec528298b3",
+    "faeb5d2dc693459f",
+    "5df3ffe57199b5c2",
+    "3781df6ddbf64bf8",
+    "0d93051738e432d8",
+    "c4746d7e2c8ff2e3",
+    "f4f0063a74ae8da2",
+    "174c2748466e09e2",
+    "5839818ed55ab116",
+    "06a98772d884837b",
+    "fac8c9f6813b05d7",
+    "875fc0feca54ea5f",
+    "989abbe29356df0c",
+    "b64478fb10f34a9d",
+    "420638771181931a",
+    "4ffe2644776d3f2b",
+    "586a8fb2b8c2462f",
+    "31955d1fd5210d42",
+    "f9c5d706e5e563dc",
+    "03d27832e50a89c4",
+    "ed1783b049020287",
+    "eae517dcb30c1b0c",
+    "e9dd4743565e9fc3",
+    "2ad18ccdf708b843",
+    "80fab9ab9f60d96e",
+    "57c11c264aca437d",
+    "ba8a2d7fcf8030f7",
+    "e6254ba04f1bf684",
+    "378389c2c551ed37",
+    "64ca3a8c129ba6a5",
+    "cfd871173e4d4cd2",
+    "841850077cbe8f44",
+    "c3129173820d5c86",
+    "2c4a2e8c04a382dc",
+    "22b08dd528ecc68a",
+    "18b7d5de5f012acc",
+    "33c63e8aac5f52c7",
+    "7b68a591821a44a9",
+    "0859a686e0f12f2f",
+    "7001f0ac4617c3c7",
+    "37bd8cdc66f1ed3a",
+    "7f4a03488adb9eb8",
+    "35cc68755cabeb1a",
+    "d83af1cc1dd3205f",
+    "b41bba5d51a22d3a",
+    "553d0a1b1dbe182e",
+    "6f554336f6fe8d19",
+    "b28bbec4d5c46fe0",
+    "449352731ab5794a",
+    "577c3215e8622ebf",
+    "e4062dc5f6362dc0",
+    "80792699a6b0ba95",
+    "cbe703ebc04c1b88",
+    "162ec959eb18527d",
+    "142bbc4941eeafb5",
+    "fd1b33734bf8944c",
+    "0799e10475904be5",
+    "ef3d9b26273610bf",
+    "9ca18ebf185cf094",
+    "58c28e57972e5a8b",
+    "3ac0c3ee39bd5ce0",
+    "f879189f56fbf1c0",
+    "670d2df7d79a2f58",
+    "34813f5b7588625f",
+    "3e36db4933035660",
+    "0eb0cded93262e2f",
+    "a76070cc662c34cd",
+    "d1f718a7504b6642",
+    "d3add27ef3ea25a6",
+    "8c83913ee568114c",
+    "52d1d7b0e1612be9",
+    "56c89151738f4381",
+    "dc7824bb48cfe1cb",
+    "9a974684429a435f",
+    "ae4998dedc69f75b",
+    "ac0b5306b8f75885",
+    "271ffc74f3696f8b",
+    "3475a1d403ce6b9b",
+    "275450798772ebe7",
+    "17338004de9ee1f6",
+    "5784354129d005a7",
+    "9ad9a49f97057a4f",
+    "4b630a8da76dcd24",
+    "d45ab652953dbca0",
+    "2de985e9070313b2",
+    "218981b7a8ad9cf8",
+    "d4f7577c6efc5612",
+    "8295da2ccb0d165f",
+    "77353455562545a4",
+    "d49f310ccc287187",
+    "42f60b16306c268f",
+    "31405f6628348b83",
+    "6fa337ecb9d82ba0",
+    "5d38cf58014f0920",
+    "509b5b20e1ba1aef",
+    "4f6c88b5ed6be6b3",
+    "9163fba4cb760c25",
+    "7d022a11a8e2d289",
+    "d4630c18393a8d4f",
+    "21825205978326a4",
+    "5e44d804e5b56898",
+    "009abd409ba73bac",
+    "6149ba9e4fcb3169",
+    "dbb22e5f62749791",
+    "e09cfcec8e4fb768",
+    "7a23b9e569356511",
+    "e7db66c13fbadce4",
+    "3c458e31155012cb",
+    "e228ddef9576393c",
+    "a702cb0bae4aed9a",
+    "c9dd809419c432a6",
+    "74938d0fc5d9cf5e",
+    "1722f677a9e3c4f0",
+    "1a822bb9aea22ea6",
+    "e4f2f6494e6c4b98",
+    "80f3fca70990d86b",
+    "b451945b13101760",
+    "92f0169e1b9381c2",
+    "f114e678137f993f",
+    "44a76da5f2bbd9ff",
+    "0de65e0d621a0efb",
+    "822a4458672ab1e5",
+    "edc418bf115d50e0",
+    "52fe20c5be8f430d",
+    "5fafd1528bc53143",
+    "c02c233ed2715ef1",
+    "3dbe1e1934700272",
+    "a53bcfba8bb64e97",
+    "40bdb2c1ccd0e402",
+    "82620c19e56b3466",
+    "a8eae19493e8ecc4",
+    "06af5c66e4e0d1c9",
+    "5a91a29f7da843d1",
+    "f0afeac650f3e48b",
+    "337a9e1945a9fbbe",
+    "3ae543a039a6be3f",
+    "ebfefb52ca67e410",
+    "f3e5d260227000e0",
+    "6f15c02345edad15",
+    "0066c0436fa9a430",
+    "8fbd1fb8aa406e2d",
+    "c1be6d95488c403a",
+    "65ed2dec9dcb8251",
+    "33efb203d9feae06",
+    "bc1512cec6961ec0",
+    "c3efadfd2b2c001d",
+    "d5a746fb3fdc8d69",
+    "b408b2d7b1eb0054",
+    "3378050fb3e68417",
+    "0a4a4182218ce41d",
+    "7e638caedcfd1ae6",
+    "6cf91b9e83169a3b",
+    "706aec8acaa701d1",
+    "0c7894fd45e764ce",
+    "557934fff003ffab",
+    "1c7830837505d462",
+    "0a8d685881b3f79f",
+    "e5253f00ea8f3d65",
+    "9edca12752f673e2",
+    "ca0411e4e04e1dd0",
+    "778f0e8822f84e5d",
+    "a226b3b63ca4ab37",
+    "eb828f17ef5f2133",
+    "80ae8b027a088e87",
+    "5151965256329968",
+    "44efb83c9a89cf4a",
+    "cabf272063c3d266",
+    "96ed009e7dcb45c9",
+    "f63cbb5efb8577d2",
+    "b079e29d2a465201",
+    "099b36dea923868d",
+    "c5a8ee03739ae10b",
+    "253818d1c686cd9a",
+    "b40ed8b4d827680e",
+    "31083db292ddb832",
+    "7c9a5725bc5b2c2e",
+    "f980955370c3ec9d",
+    "43e24a536da433c3",
+    "91b54227c4062dc0",
+    "d1e73aaf9858fd66",
+    "f0c01ec8a199ae43",
+    "690e346060b98c46",
+    "2a5eb268aec9e699",
+    "503fe0ded8571244",
+    "d419535ea6309b85",
+    "841853611cbe036a",
+    "aefb3aabf6124efb",
+    "f4f1dbd385483db6",
+    "c18a6da129c7edda",
+    "ffb5c9842c693ac4",
+    "2386db3b4e96798f",
+    "677fe268b06fc947",
+    "5eef367d3cc3a2f7",
+    "48a69cf4eefb945e",
+    "7e93b83f1a67dafb",
+    "f7bd04ac01d3e103",
+    "4418aa297f8db8e0",
+    "8701267b707280ef",
+    "2f04b2abbea67a11",
+    "1516fb052b09c618",
+    "1a671aa3d30a092f",
+    "9c433c08e4042c9b",
+    "e3a8e8eff31c24ac",
+    "41e622470e4d83e1",
+    "d7963298000d3eee",
+    "8be83dc2c982b643",
+    "2cc71284afbea483",
+    "45ef96de7b0c776b",
+    "5cc96e68e4f6eeaa",
+    "b95bec458923a3f9",
+    "110bbc47078b32cc",
+    "d0702a4d5e589b9c",
+    "b70817347b370d7a",
+    "36d2365e9383de1b",
+    "2758fd7ab27b8d0f",
+    "bb63d0929ae7aff2",
+    "86f31bda8f7e7952",
+    "658a78e93fb6e9ad",
+    "8540765ee1232a00",
+    "d547184a4451be04",
+    "5ba37c50755e585f",
+    "0139c2770e4d1bd4",
+    "73659d026158c44c",
+    "4dfc38ebc7ed6210",
+    "c91cbdbdf1792fa7",
+    "e3145a62ca1e144c",
+    "f936508e78f08eb0",
+    "c084e623a43afa2c",
+    "c877d04cc181ee9b",
+    "28f9fe00b3ec4e32",
+    "cde4b13c76037aec",
+    "5b005031708c19c6",
+    "07ec82bff71c9116",
+    "8561f3970c1f553b",
+    "8cc1e620d9139a3b",
+    "9238c79538771377",
+    "dabaa33c98078abd",
+    "a7ddc4b95713e7f7",
+    "2c21ac5275744da7",
+    "d2b47b5c731cc321",
+    "a3f0552204b6bb8e",
+    "cf9b59ebb92d83ae",
+    "b5c80e848cf18015",
+    "928c245c66596d36",
+    "5b6b0ae16e2925fd",
+    "a30ff31af97dce67",
+    "45c4d2faeecdb0c6",
+    "9deb81ffe31afae2",
+    "16f46b47965e98c9",
+    "f78f572662984615",
+    "d7e065ba1fc8cf3e",
+    "a3443705c86c44af",
+    "e95a60eb8537bdcf",
+    "2523069b919249bc",
+    "dfc227f3b1044f0a",
+    "18c0bfe5b512f224",
+    "e4084cc9bfb58899",
+    "e68db6b98c189677",
+    "f947583b3fe3568f",
+    "7efa790fc87494d1",
+    "0d1929ae6723279c",
+    "88159d6367a49d36",
+    "d02cc43b9fb78527",
+    "e52eb5ee33765e8c",
+    "01591883216b4843",
+    "bb94ba7f71fe4cd8",
+    "5e84fcbe9d3faaa3",
+    "b7f434ccdd009ad5",
+    "ae0c1824121c1b67",
+    "6c4e3c0508bc3c04",
+    "2746bc4f36d2d3fa",
+    "077a7a8ca38dc13b"
+  ],
+  "final_sha256": "87a34aba775aead1c80b8a2ab803d32438adae0db6f59feae77a9c4f243df5e0",
+  "keyframes": [
+    {
+      "tick": 60,
+      "tick_digest_64": "84bda555dcb689e1",
+      "checkpoint_sha256": "6685a92fcff404bac375adf6b816575cde9dfabba9a2b951647a6d41f12b9702",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 5.999999999999995
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 6
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 97.00000000000017
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        }
+      ]
+    },
+    {
+      "tick": 120,
+      "tick_digest_64": "3d7a5a5d9c429c64",
+      "checkpoint_sha256": "1f1e50913d3903995b5505e30154352a2a65184782be637d6791ad8de437c26b",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 120
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 11.999999999999973
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2.649999999999998
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 6
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": -2.500000000000004
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 94.00000000000034
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": false
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        }
+      ]
+    },
+    {
+      "tick": 180,
+      "tick_digest_64": "7d22186aded78713",
+      "checkpoint_sha256": "17b1dce75e9d58facdb88fd931c0134876e03ea70353608b28fb8df9e4603f1f",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 180
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 17.999999999999986
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 6
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 91.00000000000051
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        }
+      ]
+    },
+    {
+      "tick": 240,
+      "tick_digest_64": "4f54855793fd0a60",
+      "checkpoint_sha256": "105c8911d94ca72695d8c70ee159b727bf949a9b2c54b1711a7dd41d4652b9ac",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 240
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.00000000000007
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 6
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 88.00000000000068
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        }
+      ]
+    },
+    {
+      "tick": 300,
+      "tick_digest_64": "ddfa1930e330d871",
+      "checkpoint_sha256": "1407346866d9c2f956611d41c352eb26fab7e72ca232c63162110022ec594814",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 300
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.500000000000078
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": -0.49999999999999994
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 410
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 85.00000000000085
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "trail:00004",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 410
+        }
+      ]
+    },
+    {
+      "tick": 360,
+      "tick_digest_64": "841850077cbe8f44",
+      "checkpoint_sha256": "eed98baeea9bdb812f1d7c17426f48967a18488b687eb3abfd2189bc2f60a5f0",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 360
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.500000000000078
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": -0.49999999999999994
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 470
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 82.00000000000102
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 6
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "trail:00004",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 410
+        },
+        {
+          "owner": "trail:00005",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 470
+        }
+      ]
+    },
+    {
+      "tick": 420,
+      "tick_digest_64": "31405f6628348b83",
+      "checkpoint_sha256": "e60a62470f04eb515eb02a6cbb9dfd065ed923f69417e53d70497c1e94e4048f",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 420
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.500000000000078
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": -0.49999999999999994
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 530
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 79.0000000000012
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 7
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "trail:00004",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 410
+        },
+        {
+          "owner": "trail:00005",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 470
+        },
+        {
+          "owner": "trail:00006",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 530
+        }
+      ]
+    },
+    {
+      "tick": 480,
+      "tick_digest_64": "6cf91b9e83169a3b",
+      "checkpoint_sha256": "545113d5cac501cf92de6e5a781ba00b6c7646fe5995cec70690f356d0c07025",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 480
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.500000000000078
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": -0.49999999999999994
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 590
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 76.00000000000136
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 8
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "trail:00004",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 410
+        },
+        {
+          "owner": "trail:00005",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 470
+        },
+        {
+          "owner": "trail:00006",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 530
+        },
+        {
+          "owner": "trail:00007",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 590
+        }
+      ]
+    },
+    {
+      "tick": 540,
+      "tick_digest_64": "d0702a4d5e589b9c",
+      "checkpoint_sha256": "e69abf72ba7dabf927ebacf99370e59ca8d7b2a82d5bf09286adc2ca823f983c",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 540
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.500000000000078
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": -0.49999999999999994
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 650
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 73.00000000000153
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 9
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "trail:00004",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 410
+        },
+        {
+          "owner": "trail:00005",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 470
+        },
+        {
+          "owner": "trail:00006",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 530
+        },
+        {
+          "owner": "trail:00007",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 590
+        },
+        {
+          "owner": "trail:00008",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 650
+        }
+      ]
+    },
+    {
+      "tick": 600,
+      "tick_digest_64": "077a7a8ca38dc13b",
+      "checkpoint_sha256": "220a7d0a18dbf6f490a223121b8a24df174e2031cb893d5c182dea1f472394bc",
+      "records": [
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "tick",
+          "type": "i64",
+          "value": 600
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "next_spawn_serial",
+          "type": "i64",
+          "value": 5
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "rng_state",
+          "type": "i64",
+          "value": 1337
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "slot_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "free_count",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "world",
+          "component": "meta",
+          "field": "live_count",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00000",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00001",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00002",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "alive",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "slot:00003",
+          "component": "meta",
+          "field": "dense_row",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "player"
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 24.500000000000078
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": -0.49999999999999994
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00000",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "stone_arch_01"
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 4
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00001",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 2
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "platform_01"
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 8
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 1.5
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00002",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "slot",
+          "type": "i64",
+          "value": 3
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "serial",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "key",
+          "type": "bytes",
+          "value": "beacon_01"
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.x",
+          "type": "f64",
+          "value": 12
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.y",
+          "type": "f64",
+          "value": 2
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "pos.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "rot.w",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.x",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.y",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "scale.z",
+          "type": "f64",
+          "value": 1
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.x",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.y",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "vel.z",
+          "type": "f64",
+          "value": 0
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "model_id",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "row:00003",
+          "component": "entity",
+          "field": "tag",
+          "type": "i64",
+          "value": 4
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "score",
+          "type": "i64",
+          "value": 710
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "beacons_lit",
+          "type": "i64",
+          "value": 1
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_energy",
+          "type": "f64",
+          "value": 70.0000000000017
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "grounded",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_slot",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "player_gen",
+          "type": "i64",
+          "value": 0
+        },
+        {
+          "owner": "game",
+          "component": "courier",
+          "field": "trail_len",
+          "type": "i64",
+          "value": 10
+        },
+        {
+          "owner": "trail:00000",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 60
+        },
+        {
+          "owner": "trail:00001",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 225
+        },
+        {
+          "owner": "trail:00002",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 285
+        },
+        {
+          "owner": "trail:00003",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 345
+        },
+        {
+          "owner": "trail:00004",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 410
+        },
+        {
+          "owner": "trail:00005",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 470
+        },
+        {
+          "owner": "trail:00006",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 530
+        },
+        {
+          "owner": "trail:00007",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 590
+        },
+        {
+          "owner": "trail:00008",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 650
+        },
+        {
+          "owner": "trail:00009",
+          "component": "courier",
+          "field": "val",
+          "type": "i64",
+          "value": 710
+        }
+      ]
+    }
+  ]
+}

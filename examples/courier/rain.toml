@@ -1,0 +1,7 @@
+[package]
+name = "courier"
+version = "0.1.0-dev"
+src_dir = "src"
+
+[dependencies]
+mist = { path = "../../engine" }

@@ -1,0 +1,6 @@
+version = 1
+
+[[package]]
+name = "mist"
+source = "path:../../../engine"
+sha256 = "b449576369059a7d57c0f72a54162338e46c6f8e20fbf42cdd98854ac78d022e"

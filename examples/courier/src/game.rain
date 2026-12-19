@@ -1,0 +1,184 @@
+module Game
+
+import mist.Mist
+
+pub linear struct CourierGame {
+    score: Int,
+    beacons_lit: Int,
+    player_energy: Float64,
+    grounded: Bool,
+    player_slot: Int,
+    player_gen: Int,
+    trail: List(Int)
+}
+
+pub fn new_courier() -> Result(CourierGame, MistError) {
+    let tr = try map_err(list_new(Int, 16), |_| => MistError.Oom)
+    return ok(CourierGame { score: 0, beacons_lit: 0, player_energy: 100.0, grounded: true, player_slot: -1, player_gen: 0, trail: tr })
+}
+
+pub fn close_courier(app: take CourierGame) -> Unit {
+    let CourierGame { score: _, beacons_lit: _, player_energy: _, grounded: _, player_slot: _, player_gen: _, trail: tr } = app
+    list_free(take tr)
+}
+
+pub fn courier_init(app: inout CourierGame, world: inout World) -> Result(Unit, MistError) {
+    app.score = 0
+    app.beacons_lit = 0
+    app.player_energy = 100.0
+    app.grounded = true
+    list_clear(inout app.trail)
+    match Mist.find_entity_by_key(read world, "player") {
+        ok(pid) => {
+            app.player_slot = pid.slot
+            app.player_gen = pid.gen
+            return ok(())
+        }
+        err(_) => {
+            let pid = try Mist.spawn_entity(inout world, "player", Mist.transform_at(Mist.vec3(0.0, 1.0, 0.0)), Mist.vec3_zero(), 1, 1)
+            _ = try Mist.spawn_entity(inout world, "stone_arch_01", Mist.transform_at(Mist.vec3(4.0, 0.0, 0.0)), Mist.vec3_zero(), 2, 2)
+            _ = try Mist.spawn_entity(inout world, "beacon_01", Mist.transform_at(Mist.vec3(12.0, 2.0, 0.0)), Mist.vec3_zero(), 4, 4)
+            app.player_slot = pid.slot
+            app.player_gen = pid.gen
+            return ok(())
+        }
+    }
+}
+
+pub fn courier_step(app: inout CourierGame, world: inout World, input: read TickInput) -> Unit {
+    let dt = FIXED_DT
+    let tick = Mist.world_tick(read world)
+    match Mist.entity_id(app.player_slot, app.player_gen) {
+        ok(pid) => {
+            match Mist.get_transform(read world, pid) {
+                ok(tr) => {
+                    match Mist.get_velocity(read world, pid) {
+                        ok(vel) => {
+                            let mx = int_to_float(input.move_x_q) * 0.001
+                            let mz = int_to_float(input.move_z_q) * 0.001
+                            var vx = Mist.canon_f64(mx * 6.0)
+                            var vy = vel.y
+                            var vz = Mist.canon_f64(mz * 6.0)
+                            if (input.buttons & 1) != 0 and app.grounded {
+                                vy = 9.5
+                                app.grounded = false
+                                app.score = app.score +% 5
+                            }
+                            vy = Mist.canon_f64(vy - 24.0 * dt)
+                            var nx = Mist.canon_f64(tr.pos.x + vx * dt)
+                            var ny = Mist.canon_f64(tr.pos.y + vy * dt)
+                            var nz = Mist.canon_f64(tr.pos.z + vz * dt)
+                            if ny <= 1.0 {
+                                ny = 1.0
+                                vy = 0.0
+                                app.grounded = true
+                            }
+                            let next_tr = Transform { pos: Mist.vec3(nx, ny, nz), rot: tr.rot, scale: tr.scale }
+                            let next_vel = Mist.vec3(vx, vy, vz)
+                            _ = Mist.set_transform(inout world, pid, next_tr)
+                            _ = Mist.set_velocity(inout world, pid, next_vel)
+                            if app.beacons_lit == 0 and nx >= 6.0 {
+                                app.beacons_lit = 1
+                                app.score = app.score +% 100
+                            }
+                        }
+                        err(_) => {
+                        }
+                    }
+                }
+                err(_) => {
+                }
+            }
+        }
+        err(_) => {
+        }
+    }
+    var next_e = Mist.canon_f64(app.player_energy - 0.05)
+    if next_e < 0.0 {
+        next_e = 0.0
+    }
+    app.player_energy = next_e
+    app.score = app.score +% 1
+    if unwrap_or(rem_checked(tick, 60), 1) == 0 and list_len(read app.trail) < 64 {
+        _ = list_push(inout app.trail, app.score)
+    }
+}
+
+pub fn courier_visit_state(app: read CourierGame, v: inout StateVisitor) -> Unit {
+    let o = str_slice("game")
+    let c = str_slice("courier")
+    Mist.visit_int(inout v, o, c, str_slice("score"), app.score)
+    Mist.visit_int(inout v, o, c, str_slice("beacons_lit"), app.beacons_lit)
+    Mist.visit_f64(inout v, o, c, str_slice("player_energy"), app.player_energy)
+    Mist.visit_bool(inout v, o, c, str_slice("grounded"), app.grounded)
+    Mist.visit_int(inout v, o, c, str_slice("player_slot"), app.player_slot)
+    Mist.visit_int(inout v, o, c, str_slice("player_gen"), app.player_gen)
+    let tn = list_len(read app.trail)
+    Mist.visit_int(inout v, o, c, str_slice("trail_len"), tn)
+    let p_tr = str_slice("trail")
+    let f_val = str_slice("val")
+    for i in 0 .. tn {
+        match list_get(read app.trail, i) {
+            ok(tv) => {
+                Mist.visit_indexed_int(inout v, p_tr, i, c, f_val, tv)
+            }
+            err(_) => {
+            }
+        }
+    }
+}
+
+pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Result(Unit, MistError) {
+    let o = str_slice("game")
+    let c = str_slice("courier")
+    let score = try Mist.read_int(inout r, o, c, str_slice("score"))
+    let beacons = try Mist.read_int(inout r, o, c, str_slice("beacons_lit"))
+    let energy = try Mist.read_f64(inout r, o, c, str_slice("player_energy"))
+    let grounded = try Mist.read_bool(inout r, o, c, str_slice("grounded"))
+    let pslot = try Mist.read_int(inout r, o, c, str_slice("player_slot"))
+    let pgen = try Mist.read_int(inout r, o, c, str_slice("player_gen"))
+    let tn = try Mist.read_int(inout r, o, c, str_slice("trail_len"))
+    if tn < 0 or tn > 64 {
+        return err(MistError.SnapshotMismatch)
+    }
+    list_clear(inout app.trail)
+    let p_tr = str_slice("trail")
+    let f_val = str_slice("val")
+    for i in 0 .. tn {
+        let tv = try Mist.read_indexed_int(inout r, p_tr, i, c, f_val)
+        _ = try map_err(list_push(inout app.trail, tv), |_| => MistError.Oom)
+    }
+    app.score = score
+    app.beacons_lit = beacons
+    app.player_energy = energy
+    app.grounded = grounded
+    app.player_slot = pslot
+    app.player_gen = pgen
+    return ok(())
+}
+
+pub fn courier_build_model(app: read CourierGame, model_id: Int, out: inout SdfBuilder) -> Result(Unit, MistError) {
+    _ = model_id
+    return ok(())
+}
+
+impl GameApp for CourierGame {
+    fn init(app: inout CourierGame, world: inout World) -> Result(Unit, MistError) {
+        return courier_init(inout app, inout world)
+    }
+    fn step(app: inout CourierGame, world: inout World, input: read TickInput) -> Unit {
+        courier_step(inout app, inout world, read input)
+    }
+    fn visit_state(app: read CourierGame, v: inout StateVisitor) -> Unit {
+        courier_visit_state(read app, inout v)
+    }
+    fn restore_state(app: inout CourierGame, r: inout StateReader) -> Result(Unit, MistError) {
+        return courier_restore_state(inout app, inout r)
+    }
+    fn build_model(app: read CourierGame, model_id: Int, out: inout SdfBuilder) -> Result(Unit, MistError) {
+        return courier_build_model(read app, model_id, inout out)
+    }
+    fn close_app(app: take CourierGame) -> Unit {
+        close_courier(take app)
+    }
+}

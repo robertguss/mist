@@ -1,0 +1,157 @@
+module Main
+
+import mist.Mist
+import Game
+
+fn main() -> Int {
+    handle Env with OsEnv {
+        handle Stdio with OsStdio {
+            handle Files with OsFiles {
+                handle Clock with OsClock {
+                    handle Net with Evented {
+                        handle Entropy with OsEntropy {
+                            match Game.new_courier() {
+                                ok(app) => {
+                                    return Mist.run_app(take app)
+                                }
+                                err(e) => {
+                                    Mist.write_error(read e)
+                                    return Mist.error_exit_code(read e)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "courier linear GameApp runs deterministically and cleanly under mocks" {
+    handle Env with MockEnv {
+        handle Stdio with MockStdio {
+            handle Files with MockFiles {
+                handle Clock with MockClock {
+                    handle Net with MockNet {
+                        handle Entropy with MockEntropy {
+                            match Game.new_courier() {
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read MistError.Oom))
+                                }
+                                ok(app) => {
+                                    match Mist.run_app_result(take app) {
+                                        ok(rc) => {
+                                            expect_eq(rc, 0)
+                                        }
+                                        err(e) => {
+                                            expect(sim_is_active())
+                                            expect(Eq.eq(read e, read MistError.Oom))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "courier 60-tick replay and snapshot round-trip stay bit-identical" {
+    match Game.new_courier() {
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read MistError.Oom))
+        }
+        ok(app0) => {
+            with var app = app0 {
+                match Mist.new_world() {
+                    err(e) => {
+                        expect(sim_is_active())
+                        expect(Eq.eq(read e, read MistError.Oom))
+                    }
+                    ok(w0) => {
+                        with var w = w0 {
+                            match Game.courier_init(inout app, inout w) {
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read MistError.Oom))
+                                }
+                                ok(_) => {
+                                    match Mist.new_visitor() {
+                                        err(e) => {
+                                            expect(sim_is_active())
+                                            expect(Eq.eq(read e, read MistError.Oom))
+                                        }
+                                        ok(v0) => {
+                                            with var vis = v0 {
+                                                for t in 1 .. 61 {
+                                                    var btn = 0
+                                                    if t == 10 {
+                                                        btn = 1
+                                                    }
+                                                    let inp = TickInput { move_x_q: 1000, move_z_q: 0, buttons: btn, seq: t }
+                                                    _ = Mist.advance_world_tick(inout w)
+                                                    Game.courier_step(inout app, inout w, read inp)
+                                                }
+                                                Mist.visitor_reset_capture(inout vis)
+                                                Mist.visit_world(read w, inout vis)
+                                                Game.courier_visit_state(read app, inout vis)
+                                                if not Mist.visitor_has_error(read vis) {
+                                                    let dig1 = Mist.visitor_finish_hex(read vis)
+                                                    match Mist.encode_snapshot_bytes(60, read dig1, read vis) {
+                                                        err(e) => {
+                                                            expect(sim_is_active())
+                                                            expect(Eq.eq(read e, read MistError.Oom))
+                                                        }
+                                                        ok(snap_b) => {
+                                                            match Mist.decode_snapshot_bytes(read snap_b, STATE_SCHEMA_VERSION) {
+                                                                err(e) => {
+                                                                    expect(sim_is_active())
+                                                                    expect(Eq.eq(read e, read MistError.Oom))
+                                                                }
+                                                                ok(r0) => {
+                                                                    with var rd = r0 {
+                                                                        match Mist.restore_world(inout w, inout rd) {
+                                                                            err(e) => {
+                                                                                expect(sim_is_active())
+                                                                                expect(Eq.eq(read e, read MistError.Oom))
+                                                                            }
+                                                                            ok(_) => {
+                                                                                match Game.courier_restore_state(inout app, inout rd) {
+                                                                                    err(e) => {
+                                                                                        expect(sim_is_active())
+                                                                                        expect(Eq.eq(read e, read MistError.Oom))
+                                                                                    }
+                                                                                    ok(_) => {
+                                                                                        expect_eq(Mist.reader_remaining(read rd), 0)
+                                                                                        Mist.visitor_reset_digest(inout vis)
+                                                                                        Mist.visit_world(read w, inout vis)
+                                                                                        Game.courier_visit_state(read app, inout vis)
+                                                                                        expect(bytes_eq(read Mist.visitor_finish_hex(read vis), read dig1))
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    } close Mist.free_reader(take rd)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    expect(sim_is_active())
+                                                }
+                                            } close Mist.free_visitor(take vis)
+                                        }
+                                    }
+                                }
+                            }
+                        } close Mist.free_world(take w)
+                    }
+                }
+            } close Game.close_courier(take app)
+        }
+    }
+}

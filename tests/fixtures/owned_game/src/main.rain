@@ -1,0 +1,83 @@
+module Main
+
+import mist.Mist
+
+pub struct OwnedGame {
+    counter: Int,
+    tag_name: Bytes
+}
+
+impl GameApp for OwnedGame {
+    fn init(app: inout OwnedGame, world: inout World) -> Result(Unit, MistError) {
+        app.counter = 100
+        _ = try Mist.spawn_entity(inout world, "owned_actor", Mist.transform_at(Mist.vec3(5.0, 0.0, -2.0)), Mist.vec3_zero(), 10, 7)
+        return ok(())
+    }
+    fn step(app: inout OwnedGame, world: inout World, input: read TickInput) -> Unit {
+        app.counter = app.counter +% 3 +% input.buttons
+    }
+    fn visit_state(app: read OwnedGame, v: inout StateVisitor) -> Unit {
+        Mist.visit_int(inout v, str_slice("game"), str_slice("owned"), str_slice("counter"), app.counter)
+        match bytes_slice(read app.tag_name, 0, bytes_len(read app.tag_name)) {
+            ok(sl) => {
+                Mist.visit_bytes(inout v, str_slice("game"), str_slice("owned"), str_slice("tag_name"), sl)
+            }
+            err(_) => {
+            }
+        }
+    }
+    fn restore_state(app: inout OwnedGame, r: inout StateReader) -> Result(Unit, MistError) {
+        app.counter = try Mist.read_int(inout r, str_slice("game"), str_slice("owned"), str_slice("counter"))
+        app.tag_name = try Mist.read_bytes(inout r, str_slice("game"), str_slice("owned"), str_slice("tag_name"))
+        return ok(())
+    }
+    fn build_model(app: read OwnedGame, model_id: Int, out: inout SdfBuilder) -> Result(Unit, MistError) {
+        _ = model_id
+        return ok(())
+    }
+    fn close_app(app: take OwnedGame) -> Unit {
+        let OwnedGame { counter: _, tag_name: _ } = app
+    }
+}
+
+fn main() -> Int {
+    handle Env with OsEnv {
+        handle Stdio with OsStdio {
+            handle Files with OsFiles {
+                handle Clock with OsClock {
+                    handle Net with Evented {
+                        handle Entropy with OsEntropy {
+                            let app = OwnedGame { counter: 0, tag_name: "owned-fixture" }
+                            return Mist.run_app(take app)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "owned GameApp compiles and runs cleanly" {
+    handle Env with MockEnv {
+        handle Stdio with MockStdio {
+            handle Files with MockFiles {
+                handle Clock with MockClock {
+                    handle Net with MockNet {
+                        handle Entropy with MockEntropy {
+                            let app = OwnedGame { counter: 0, tag_name: "owned-fixture" }
+                            match Mist.run_app_result(take app) {
+                                ok(rc) => {
+                                    expect_eq(rc, 0)
+                                }
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read MistError.Oom))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

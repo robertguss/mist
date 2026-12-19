@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "name": "courier_arches_v1",
+  "gravity": -24.0,
+  "rng_seed": 1337,
+  "camera": {
+    "projection": "perspective",
+    "pos": [0.0, 5.5, 11.0],
+    "look_at": [2.0, 1.5, 0.0],
+    "up": [0.0, 1.0, 0.0],
+    "fov_y_deg": 55.0,
+    "near": 0.1,
+    "far": 200.0
+  },
+  "lights": [
+    {
+      "kind": "directional",
+      "dir": [-0.45, -1.0, -0.35],
+      "color": [1.0, 0.96, 0.9],
+      "intensity": 1.0
+    }
+  ],
+  "entities": [
+    {
+      "key": "player",
+      "model_id": 1,
+      "tag": 1,
+      "pos": [0.0, 1.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "stone_arch_01",
+      "model_id": 2,
+      "tag": 2,
+      "pos": [4.0, 0.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "platform_01",
+      "model_id": 3,
+      "tag": 3,
+      "pos": [8.0, 1.5, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "beacon_01",
+      "model_id": 4,
+      "tag": 4,
+      "pos": [12.0, 2.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    }
+  ]
+}
