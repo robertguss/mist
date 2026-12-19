@@ -1,0 +1,494 @@
+module RenderPacket
+
+import Geometry
+import Ecs
+import Scene
+import std.Math
+
+pub const RENDER_PACKET_MAGIC: Int = 1380995917
+pub const RENDER_PACKET_MAJOR: Int = 1
+pub const RENDER_PACKET_MINOR: Int = 0
+pub const COORD_RH_Y_UP_NEG_Z_FWD: Int = 1
+pub const CLIP_Z_NEG1_TO_1: Int = 2
+pub const WINDING_CCW_FRONT: Int = 4
+pub const DEFAULT_COORD_FLAGS: Int = 7
+pub const MAX_PACKET_INSTANCES: Int = 4096
+pub const MAX_PACKET_LIGHTS: Int = 64
+pub const MAX_PACKET_PINS: Int = 256
+pub const MAX_PACKET_BYTES: Int = 4194304
+
+derive(Eq)
+pub enum PacketError {
+    Oom,
+    NonFinite,
+    InvalidCamera,
+    Truncated,
+    BadMagic,
+    UnsupportedVersion,
+    CountOverflow,
+    BadSectionSpan,
+    IndexOutOfRange
+}
+
+pub wire(le) struct PacketHeaderWire {
+    magic: u32,
+    major: u16,
+    minor: u16,
+    byte_len: u32,
+    coord_flags: u32,
+    tick: i64,
+    seq: i64,
+    scene_rev: i64,
+    instance_count: u32,
+    light_count: u32,
+    pin_count: u32,
+    camera_off: u32,
+    instances_off: u32,
+    lights_off: u32,
+    pins_off: u32
+}
+
+pub wire(le) struct CameraWire {
+    projection: u32,
+    viewport_w: u32,
+    viewport_h: u32,
+    fov_y_deg: f32,
+    ortho_height: f32,
+    near: f32,
+    far: f32,
+    pos_x: f32,
+    pos_y: f32,
+    pos_z: f32,
+    look_x: f32,
+    look_y: f32,
+    look_z: f32,
+    up_x: f32,
+    up_y: f32,
+    up_z: f32,
+    v00: f32,
+    v01: f32,
+    v02: f32,
+    v03: f32,
+    v10: f32,
+    v11: f32,
+    v12: f32,
+    v13: f32,
+    v20: f32,
+    v21: f32,
+    v22: f32,
+    v23: f32,
+    v30: f32,
+    v31: f32,
+    v32: f32,
+    v33: f32,
+    p00: f32,
+    p01: f32,
+    p02: f32,
+    p03: f32,
+    p10: f32,
+    p11: f32,
+    p12: f32,
+    p13: f32,
+    p20: f32,
+    p21: f32,
+    p22: f32,
+    p23: f32,
+    p30: f32,
+    p31: f32,
+    p32: f32,
+    p33: f32
+}
+
+pub wire(le) struct InstanceWire {
+    entity_slot: u32,
+    entity_gen: u32,
+    model_id: u32,
+    part_group_id: u16,
+    flags: u16,
+    mesh_hash_lo: i64,
+    mesh_hash_hi: i64,
+    m00: f32,
+    m01: f32,
+    m02: f32,
+    m03: f32,
+    m10: f32,
+    m11: f32,
+    m12: f32,
+    m13: f32,
+    m20: f32,
+    m21: f32,
+    m22: f32,
+    m23: f32,
+    m30: f32,
+    m31: f32,
+    m32: f32,
+    m33: f32
+}
+
+pub wire(le) struct LightWire {
+    kind: u32,
+    flags: u32,
+    dir_x: f32,
+    dir_y: f32,
+    dir_z: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    intensity: f32
+}
+
+pub wire(le) struct PinAnchorWire {
+    pin_index: u32,
+    mode: u32,
+    world_x: f32,
+    world_y: f32,
+    world_z: f32,
+    norm_x: f32,
+    norm_y: f32,
+    norm_z: f32
+}
+
+pub value struct PacketInstanceInput {
+    entity_id: EntityId,
+    model_id: Int,
+    part_group_id: Int,
+    flags: Int,
+    mesh_hash_lo: Int,
+    mesh_hash_hi: Int,
+    world_mat: Mat4
+}
+
+pub value struct PacketPinInput {
+    pin_index: Int,
+    mode: Int,
+    world_pos: Vec3,
+    world_normal: Vec3
+}
+
+pub fn mat4_look_at(eye: Vec3, target: Vec3, up_in: Vec3) -> Mat4 {
+    let f = Geometry.safe_norm3(Geometry.vec3_sub(target, eye), Geometry.vec3(0.0, 0.0, -1.0))
+    let r = Geometry.safe_norm3(Geometry.vec3_cross(f, up_in), Geometry.vec3(1.0, 0.0, 0.0))
+    let u = Geometry.safe_norm3(Geometry.vec3_cross(r, f), Geometry.vec3(0.0, 1.0, 0.0))
+    let tx = Geometry.canon_f64(-Geometry.vec3_dot(r, eye))
+    let ty = Geometry.canon_f64(-Geometry.vec3_dot(u, eye))
+    let tz = Geometry.canon_f64(Geometry.vec3_dot(f, eye))
+    return Mat4 { m00: Geometry.canon_f64(r.x), m01: Geometry.canon_f64(u.x), m02: Geometry.canon_f64(-f.x), m03: 0.0, m10: Geometry.canon_f64(r.y), m11: Geometry.canon_f64(u.y), m12: Geometry.canon_f64(-f.y), m13: 0.0, m20: Geometry.canon_f64(r.z), m21: Geometry.canon_f64(u.z), m22: Geometry.canon_f64(-f.z), m23: 0.0, m30: tx, m31: ty, m32: tz, m33: 1.0 }
+}
+
+pub fn mat4_perspective(fov_y_deg: Float64, aspect: Float64, near: Float64, far: Float64) -> Result(Mat4, PacketError) {
+    let fov = try map_err(Geometry.check_finite(fov_y_deg), |_| => PacketError.NonFinite)
+    let asp = try map_err(Geometry.check_finite(aspect), |_| => PacketError.NonFinite)
+    let nr = try map_err(Geometry.check_finite(near), |_| => PacketError.NonFinite)
+    let fr = try map_err(Geometry.check_finite(far), |_| => PacketError.NonFinite)
+    if fov <= 1.0 or fov >= 179.0 or asp <= 1.0e-6 or nr <= 0.0 or fr <= nr {
+        return err(PacketError.InvalidCamera)
+    }
+    let rad = 0.5 * fov * ((HALF_PI * 2.0) / 180.0)
+    let s = Math.sin(rad)
+    let c = Math.cos(rad)
+    if float_abs(s) <= 1.0e-9 {
+        return err(PacketError.InvalidCamera)
+    }
+    let f = c / s
+    let nf = 1.0 / (nr - fr)
+    return ok(Mat4 { m00: Geometry.canon_f64(f / asp), m01: 0.0, m02: 0.0, m03: 0.0, m10: 0.0, m11: Geometry.canon_f64(f), m12: 0.0, m13: 0.0, m20: 0.0, m21: 0.0, m22: Geometry.canon_f64((fr + nr) * nf), m23: -1.0, m30: 0.0, m31: 0.0, m32: Geometry.canon_f64(2.0 * fr * nr * nf), m33: 0.0 })
+}
+
+pub fn mat4_ortho(ortho_height: Float64, aspect: Float64, near: Float64, far: Float64) -> Result(Mat4, PacketError) {
+    let oh = try map_err(Geometry.check_finite(ortho_height), |_| => PacketError.NonFinite)
+    let asp = try map_err(Geometry.check_finite(aspect), |_| => PacketError.NonFinite)
+    let nr = try map_err(Geometry.check_finite(near), |_| => PacketError.NonFinite)
+    let fr = try map_err(Geometry.check_finite(far), |_| => PacketError.NonFinite)
+    if oh <= 1.0e-6 or asp <= 1.0e-6 or fr <= nr {
+        return err(PacketError.InvalidCamera)
+    }
+    let hh = 0.5 * oh
+    let hw = hh * asp
+    let nf = 1.0 / (nr - fr)
+    return ok(Mat4 { m00: Geometry.canon_f64(1.0 / hw), m01: 0.0, m02: 0.0, m03: 0.0, m10: 0.0, m11: Geometry.canon_f64(1.0 / hh), m12: 0.0, m13: 0.0, m20: 0.0, m21: 0.0, m22: Geometry.canon_f64(2.0 * nf), m23: 0.0, m30: 0.0, m31: 0.0, m32: Geometry.canon_f64((fr + nr) * nf), m33: 1.0 })
+}
+
+pub fn build_camera_wire(cam: SceneCamera, viewport_w: Int, viewport_h: Int) -> Result(CameraWire, PacketError) {
+    if viewport_w < 1 or viewport_w > 4096 or viewport_h < 1 or viewport_h > 4096 {
+        return err(PacketError.InvalidCamera)
+    }
+    let proj_kind = cam.projection
+    if proj_kind < 0 or proj_kind > 1 {
+        return err(PacketError.InvalidCamera)
+    }
+    let pos = try map_err(Geometry.vec3_check_finite(cam.pos), |_| => PacketError.NonFinite)
+    let look = try map_err(Geometry.vec3_check_finite(cam.look_at), |_| => PacketError.NonFinite)
+    let up = try map_err(Geometry.vec3_check_finite(cam.up), |_| => PacketError.NonFinite)
+    let fov = try map_err(Geometry.check_finite(cam.fov_y_deg), |_| => PacketError.NonFinite)
+    let oh = try map_err(Geometry.check_finite(cam.ortho_height), |_| => PacketError.NonFinite)
+    let nr = try map_err(Geometry.check_finite(cam.near), |_| => PacketError.NonFinite)
+    let fr = try map_err(Geometry.check_finite(cam.far), |_| => PacketError.NonFinite)
+    let aspect = int_to_float(viewport_w) / int_to_float(viewport_h)
+    let view = mat4_look_at(pos, look, up)
+    var proj = Geometry.mat4_identity()
+    if proj_kind == PROJ_ORTHOGRAPHIC {
+        proj = try mat4_ortho(oh, aspect, nr, fr)
+    } else {
+        proj = try mat4_perspective(fov, aspect, nr, fr)
+    }
+    return ok(CameraWire { projection: proj_kind, viewport_w: viewport_w, viewport_h: viewport_h, fov_y_deg: fov, ortho_height: oh, near: nr, far: fr, pos_x: pos.x, pos_y: pos.y, pos_z: pos.z, look_x: look.x, look_y: look.y, look_z: look.z, up_x: up.x, up_y: up.y, up_z: up.z, v00: view.m00, v01: view.m01, v02: view.m02, v03: view.m03, v10: view.m10, v11: view.m11, v12: view.m12, v13: view.m13, v20: view.m20, v21: view.m21, v22: view.m22, v23: view.m23, v30: view.m30, v31: view.m31, v32: view.m32, v33: view.m33, p00: proj.m00, p01: proj.m01, p02: proj.m02, p03: proj.m03, p10: proj.m10, p11: proj.m11, p12: proj.m12, p13: proj.m13, p20: proj.m20, p21: proj.m21, p22: proj.m22, p23: proj.m23, p30: proj.m30, p31: proj.m31, p32: proj.m32, p33: proj.m33 })
+}
+
+pub fn camera_view_mat(cw: read CameraWire) -> Mat4 {
+    return Mat4 { m00: cw.v00, m01: cw.v01, m02: cw.v02, m03: cw.v03, m10: cw.v10, m11: cw.v11, m12: cw.v12, m13: cw.v13, m20: cw.v20, m21: cw.v21, m22: cw.v22, m23: cw.v23, m30: cw.v30, m31: cw.v31, m32: cw.v32, m33: cw.v33 }
+}
+
+pub fn camera_proj_mat(cw: read CameraWire) -> Mat4 {
+    return Mat4 { m00: cw.p00, m01: cw.p01, m02: cw.p02, m03: cw.p03, m10: cw.p10, m11: cw.p11, m12: cw.p12, m13: cw.p13, m20: cw.p20, m21: cw.p21, m22: cw.p22, m23: cw.p23, m30: cw.p30, m31: cw.p31, m32: cw.p32, m33: cw.p33 }
+}
+
+pub fn instance_world_mat(iw: read InstanceWire) -> Mat4 {
+    return Mat4 { m00: iw.m00, m01: iw.m01, m02: iw.m02, m03: iw.m03, m10: iw.m10, m11: iw.m11, m12: iw.m12, m13: iw.m13, m20: iw.m20, m21: iw.m21, m22: iw.m22, m23: iw.m23, m30: iw.m30, m31: iw.m31, m32: iw.m32, m33: iw.m33 }
+}
+
+pub fn encode_packet(tick: Int, seq: Int, scene_rev: Int, cam: SceneCamera, viewport_w: Int, viewport_h: Int, instances: read List(PacketInstanceInput), lights: read List(SceneLight), pins: read List(PacketPinInput)) -> Result(Bytes, PacketError) {
+    let ic = list_len(read instances)
+    let lc = list_len(read lights)
+    let pc = list_len(read pins)
+    if ic < 0 or ic > MAX_PACKET_INSTANCES or lc < 0 or lc > MAX_PACKET_LIGHTS or pc < 0 or pc > MAX_PACKET_PINS {
+        return err(PacketError.CountOverflow)
+    }
+    let cam_w = try build_camera_wire(cam, viewport_w, viewport_h)
+    let hdr_sz = wire_size(PacketHeaderWire)
+    let cam_sz = wire_size(CameraWire)
+    let inst_sz = wire_size(InstanceWire)
+    let light_sz = wire_size(LightWire)
+    let pin_sz = wire_size(PinAnchorWire)
+    let cam_off = hdr_sz
+    let inst_off = cam_off +% cam_sz
+    let lights_off = inst_off +% (ic *% inst_sz)
+    let pins_off = lights_off +% (lc *% light_sz)
+    let total_bytes = pins_off +% (pc *% pin_sz)
+    if total_bytes < hdr_sz or total_bytes > MAX_PACKET_BYTES {
+        return err(PacketError.CountOverflow)
+    }
+    if cam_off < 0 or cam_off > 4294967295 or inst_off < 0 or inst_off > 4294967295 or lights_off < 0 or lights_off > 4294967295 or pins_off < 0 or pins_off > 4294967295 {
+        return err(PacketError.CountOverflow)
+    }
+    let hdr = PacketHeaderWire { magic: RENDER_PACKET_MAGIC, major: RENDER_PACKET_MAJOR, minor: RENDER_PACKET_MINOR, byte_len: total_bytes, coord_flags: DEFAULT_COORD_FLAGS, tick: tick, seq: seq, scene_rev: scene_rev, instance_count: ic, light_count: lc, pin_count: pc, camera_off: cam_off, instances_off: inst_off, lights_off: lights_off, pins_off: pins_off }
+    with var buf = try map_err(buf_new(total_bytes), |_| => PacketError.Oom) {
+        try map_err(wire_append(inout buf, hdr), |_| => PacketError.Oom)
+        try map_err(wire_append(inout buf, cam_w), |_| => PacketError.Oom)
+        for i in 0 .. ic {
+            let inp = try map_err(list_get(read instances, i), |_| => PacketError.Oom)
+            if not Geometry.mat4_is_finite(read inp.world_mat) {
+                return err(PacketError.NonFinite)
+            }
+            let slot = inp.entity_id.slot
+            let gen = inp.entity_id.gen
+            let mid = inp.model_id
+            let gid = inp.part_group_id
+            let fl = inp.flags
+            if slot < 0 or slot > 4294967295 or gen < 0 or gen > 4294967295 or mid < 0 or mid > 4294967295 or gid < 0 or gid > 65535 or fl < 0 or fl > 65535 {
+                return err(PacketError.CountOverflow)
+            }
+            let m = inp.world_mat
+            let iw = InstanceWire { entity_slot: slot, entity_gen: gen, model_id: mid, part_group_id: gid, flags: fl, mesh_hash_lo: inp.mesh_hash_lo, mesh_hash_hi: inp.mesh_hash_hi, m00: Geometry.canon_f64(m.m00), m01: Geometry.canon_f64(m.m01), m02: Geometry.canon_f64(m.m02), m03: Geometry.canon_f64(m.m03), m10: Geometry.canon_f64(m.m10), m11: Geometry.canon_f64(m.m11), m12: Geometry.canon_f64(m.m12), m13: Geometry.canon_f64(m.m13), m20: Geometry.canon_f64(m.m20), m21: Geometry.canon_f64(m.m21), m22: Geometry.canon_f64(m.m22), m23: Geometry.canon_f64(m.m23), m30: Geometry.canon_f64(m.m30), m31: Geometry.canon_f64(m.m31), m32: Geometry.canon_f64(m.m32), m33: Geometry.canon_f64(m.m33) }
+            try map_err(wire_append(inout buf, iw), |_| => PacketError.Oom)
+        }
+        for i in 0 .. lc {
+            let lgt = try map_err(list_get(read lights, i), |_| => PacketError.Oom)
+            let dv = try map_err(Geometry.vec3_check_finite(lgt.dir), |_| => PacketError.NonFinite)
+            let r = try map_err(Geometry.check_finite(lgt.color.r), |_| => PacketError.NonFinite)
+            let g = try map_err(Geometry.check_finite(lgt.color.g), |_| => PacketError.NonFinite)
+            let b = try map_err(Geometry.check_finite(lgt.color.b), |_| => PacketError.NonFinite)
+            let it = try map_err(Geometry.check_finite(lgt.intensity), |_| => PacketError.NonFinite)
+            let lk = lgt.kind
+            if lk < 0 or lk > 4294967295 {
+                return err(PacketError.CountOverflow)
+            }
+            let lw = LightWire { kind: lk, flags: 0, dir_x: dv.x, dir_y: dv.y, dir_z: dv.z, r: r, g: g, b: b, intensity: it }
+            try map_err(wire_append(inout buf, lw), |_| => PacketError.Oom)
+        }
+        for i in 0 .. pc {
+            let pin = try map_err(list_get(read pins, i), |_| => PacketError.Oom)
+            let wp = try map_err(Geometry.vec3_check_finite(pin.world_pos), |_| => PacketError.NonFinite)
+            let wn = try map_err(Geometry.vec3_check_finite(pin.world_normal), |_| => PacketError.NonFinite)
+            let idx = pin.pin_index
+            let md = pin.mode
+            if idx < 0 or idx > 4294967295 or md < 0 or md > 4294967295 {
+                return err(PacketError.CountOverflow)
+            }
+            let pw = PinAnchorWire { pin_index: idx, mode: md, world_x: wp.x, world_y: wp.y, world_z: wp.z, norm_x: wn.x, norm_y: wn.y, norm_z: wn.z }
+            try map_err(wire_append(inout buf, pw), |_| => PacketError.Oom)
+        }
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => PacketError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => PacketError.Oom)
+    } close buf_free(take buf)
+}
+
+pub fn validate_packet(raw: read Bytes) -> Result(PacketHeaderWire, PacketError) {
+    let total = bytes_len(read raw)
+    let hdr_sz = wire_size(PacketHeaderWire)
+    if total < hdr_sz {
+        return err(PacketError.Truncated)
+    }
+    if total > MAX_PACKET_BYTES {
+        return err(PacketError.CountOverflow)
+    }
+    let hsl = try map_err(bytes_slice(read raw, 0, hdr_sz), |_| => PacketError.Truncated)
+    let hdr = try map_err(wire_decode(PacketHeaderWire, hsl), |_| => PacketError.Truncated)
+    if hdr.magic != RENDER_PACKET_MAGIC {
+        return err(PacketError.BadMagic)
+    }
+    if hdr.major != RENDER_PACKET_MAJOR {
+        return err(PacketError.UnsupportedVersion)
+    }
+    if hdr.instance_count > MAX_PACKET_INSTANCES or hdr.light_count > MAX_PACKET_LIGHTS or hdr.pin_count > MAX_PACKET_PINS {
+        return err(PacketError.CountOverflow)
+    }
+    let cam_sz = wire_size(CameraWire)
+    let inst_sz = wire_size(InstanceWire)
+    let light_sz = wire_size(LightWire)
+    let pin_sz = wire_size(PinAnchorWire)
+    let exp_cam = hdr_sz
+    let exp_inst = exp_cam +% cam_sz
+    let exp_lights = exp_inst +% (hdr.instance_count *% inst_sz)
+    let exp_pins = exp_lights +% (hdr.light_count *% light_sz)
+    let exp_total = exp_pins +% (hdr.pin_count *% pin_sz)
+    if hdr.camera_off != exp_cam or hdr.instances_off != exp_inst or hdr.lights_off != exp_lights or hdr.pins_off != exp_pins {
+        return err(PacketError.BadSectionSpan)
+    }
+    if hdr.byte_len != exp_total or total != exp_total {
+        return err(PacketError.Truncated)
+    }
+    return ok(hdr)
+}
+
+pub fn decode_camera(raw: read Bytes, hdr: read PacketHeaderWire) -> Result(CameraWire, PacketError) {
+    let csl = try map_err(bytes_slice(read raw, hdr.camera_off, wire_size(CameraWire)), |_| => PacketError.Truncated)
+    return map_err(wire_decode(CameraWire, csl), |_| => PacketError.Truncated)
+}
+
+pub fn decode_instance_at(raw: read Bytes, hdr: read PacketHeaderWire, idx: Int) -> Result(InstanceWire, PacketError) {
+    if idx < 0 or idx >= hdr.instance_count {
+        return err(PacketError.IndexOutOfRange)
+    }
+    let isz = wire_size(InstanceWire)
+    let off = hdr.instances_off +% (idx *% isz)
+    let sl = try map_err(bytes_slice(read raw, off, isz), |_| => PacketError.Truncated)
+    return map_err(wire_decode(InstanceWire, sl), |_| => PacketError.Truncated)
+}
+
+pub fn decode_light_at(raw: read Bytes, hdr: read PacketHeaderWire, idx: Int) -> Result(LightWire, PacketError) {
+    if idx < 0 or idx >= hdr.light_count {
+        return err(PacketError.IndexOutOfRange)
+    }
+    let lsz = wire_size(LightWire)
+    let off = hdr.lights_off +% (idx *% lsz)
+    let sl = try map_err(bytes_slice(read raw, off, lsz), |_| => PacketError.Truncated)
+    return map_err(wire_decode(LightWire, sl), |_| => PacketError.Truncated)
+}
+
+pub fn decode_pin_at(raw: read Bytes, hdr: read PacketHeaderWire, idx: Int) -> Result(PinAnchorWire, PacketError) {
+    if idx < 0 or idx >= hdr.pin_count {
+        return err(PacketError.IndexOutOfRange)
+    }
+    let psz = wire_size(PinAnchorWire)
+    let off = hdr.pins_off +% (idx *% psz)
+    let sl = try map_err(bytes_slice(read raw, off, psz), |_| => PacketError.Truncated)
+    return map_err(wire_decode(PinAnchorWire, sl), |_| => PacketError.Truncated)
+}
+
+test "render_packet round-trip encode validate decode and matrix conventions" {
+    let cam = SceneCamera { projection: PROJ_PERSPECTIVE, pos: Geometry.vec3(0.0, 2.0, 10.0), look_at: Geometry.vec3(0.0, 0.0, 0.0), up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 55.0, ortho_height: 4.0, near: 0.1, far: 100.0 }
+    with var insts = try map_err(list_new(PacketInstanceInput, 2), |_| => 1) {
+        _ = try map_err(list_push(inout insts, PacketInstanceInput { entity_id: EntityId { slot: 3, gen: 2 }, model_id: 1, part_group_id: 0, flags: 1, mesh_hash_lo: 12345, mesh_hash_hi: 67890, world_mat: Geometry.mat4_from_trs(Geometry.vec3(1.0, 2.0, -3.0), Geometry.quat_identity(), Geometry.vec3_one()) }), |_| => 2)
+        with var lights = try map_err(list_new(SceneLight, 2), |_| => 3) {
+            _ = try map_err(list_push(inout lights, SceneLight { kind: 0, dir: Geometry.vec3(-0.4, -1.0, -0.3), color: Geometry.color_rgb(1.0, 0.95, 0.9), intensity: 1.0 }), |_| => 4)
+            with var pins = try map_err(list_new(PacketPinInput, 2), |_| => 5) {
+                _ = try map_err(list_push(inout pins, PacketPinInput { pin_index: 1, mode: 0, world_pos: Geometry.vec3(1.0, 2.0, 3.0), world_normal: Geometry.vec3(0.0, 1.0, 0.0) }), |_| => 6)
+                let raw = try map_err(encode_packet(42, 7, 3, cam, 640, 360, read insts, read lights, read pins), |_| => 7)
+                let hdr = try map_err(validate_packet(read raw), |_| => 9)
+                expect_eq(hdr.tick, 42)
+                expect_eq(hdr.seq, 7)
+                expect_eq(hdr.scene_rev, 3)
+                expect_eq(hdr.instance_count, 1)
+                expect_eq(hdr.light_count, 1)
+                expect_eq(hdr.pin_count, 1)
+                let cw = try map_err(decode_camera(read raw, read hdr), |_| => 10)
+                expect_eq(cw.viewport_w, 640)
+                expect_eq(cw.viewport_h, 360)
+                let iw = try map_err(decode_instance_at(read raw, read hdr, 0), |_| => 11)
+                expect_eq(iw.entity_slot, 3)
+                expect_eq(iw.model_id, 1)
+                expect(float_abs(iw.m30 - 1.0) < 1.0e-5)
+                let lw = try map_err(decode_light_at(read raw, read hdr, 0), |_| => 12)
+                expect(float_abs(lw.intensity - 1.0) < 1.0e-5)
+                let pw = try map_err(decode_pin_at(read raw, read hdr, 0), |_| => 13)
+                expect_eq(pw.pin_index, 1)
+                let trunc_sl = try map_err(bytes_slice(read raw, 0, 16), |_| => 14)
+                let trunc_b = try map_err(bytes_from_slice(trunc_sl), |_| => 14)
+                match validate_packet(read trunc_b) {
+                    ok(_) => {
+                        expect(false)
+                    }
+                    err(e) => {
+                        expect(Eq.eq(read e, read PacketError.Truncated))
+                    }
+                }
+                let short_sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw) -% 4), |_| => 15)
+                let short_b = try map_err(bytes_from_slice(short_sl), |_| => 15)
+                match validate_packet(read short_b) {
+                    ok(_) => {
+                        expect(false)
+                    }
+                    err(e) => {
+                        expect(Eq.eq(read e, read PacketError.Truncated))
+                    }
+                }
+            } close list_free(take pins)
+        } close list_free(take lights)
+    } close list_free(take insts)
+}
+
+test "render_packet negative rejections bad magic unknown major oversized counts bad spans" {
+    let hdr_sz = wire_size(PacketHeaderWire)
+    let cam_sz = wire_size(CameraWire)
+    let base_total = hdr_sz +% cam_sz
+    let bad_magic = PacketHeaderWire { magic: 123456, major: RENDER_PACKET_MAJOR, minor: 0, byte_len: base_total, coord_flags: DEFAULT_COORD_FLAGS, tick: 0, seq: 0, scene_rev: 0, instance_count: 0, light_count: 0, pin_count: 0, camera_off: hdr_sz, instances_off: base_total, lights_off: base_total, pins_off: base_total }
+    let bad_ver = PacketHeaderWire { magic: RENDER_PACKET_MAGIC, major: 2, minor: 0, byte_len: base_total, coord_flags: DEFAULT_COORD_FLAGS, tick: 0, seq: 0, scene_rev: 0, instance_count: 0, light_count: 0, pin_count: 0, camera_off: hdr_sz, instances_off: base_total, lights_off: base_total, pins_off: base_total }
+    let bad_cnt = PacketHeaderWire { magic: RENDER_PACKET_MAGIC, major: RENDER_PACKET_MAJOR, minor: 0, byte_len: base_total, coord_flags: DEFAULT_COORD_FLAGS, tick: 0, seq: 0, scene_rev: 0, instance_count: 5000, light_count: 0, pin_count: 0, camera_off: hdr_sz, instances_off: base_total, lights_off: base_total, pins_off: base_total }
+    let bad_span = PacketHeaderWire { magic: RENDER_PACKET_MAGIC, major: RENDER_PACKET_MAJOR, minor: 0, byte_len: base_total, coord_flags: DEFAULT_COORD_FLAGS, tick: 0, seq: 0, scene_rev: 0, instance_count: 0, light_count: 0, pin_count: 0, camera_off: hdr_sz +% 4, instances_off: base_total, lights_off: base_total, pins_off: base_total }
+    let b1 = try map_err(wire_to_bytes(bad_magic), |_| => 1)
+    match validate_packet(read b1) {
+        ok(_) => {
+            expect(false)
+        }
+        err(e) => {
+            expect(Eq.eq(read e, read PacketError.BadMagic))
+        }
+    }
+    let b2 = try map_err(wire_to_bytes(bad_ver), |_| => 3)
+    match validate_packet(read b2) {
+        ok(_) => {
+            expect(false)
+        }
+        err(e) => {
+            expect(Eq.eq(read e, read PacketError.UnsupportedVersion))
+        }
+    }
+    let b3 = try map_err(wire_to_bytes(bad_cnt), |_| => 5)
+    match validate_packet(read b3) {
+        ok(_) => {
+            expect(false)
+        }
+        err(e) => {
+            expect(Eq.eq(read e, read PacketError.CountOverflow))
+        }
+    }
+    let b4 = try map_err(wire_to_bytes(bad_span), |_| => 7)
+    match validate_packet(read b4) {
+        ok(_) => {
+            expect(false)
+        }
+        err(e) => {
+            expect(Eq.eq(read e, read PacketError.BadSectionSpan))
+        }
+    }
+}

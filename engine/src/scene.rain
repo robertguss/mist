@@ -140,6 +140,14 @@ pub fn scene_light_count(s: read SceneData) -> Int {
     return list_len(read s.lights)
 }
 
+pub fn scene_camera(s: read SceneData) -> SceneCamera {
+    return s.camera
+}
+
+pub fn scene_light_at(s: read SceneData, idx: Int) -> Result(SceneLight, SceneDiagnostic) {
+    return map_err(list_get(read s.lights, idx), |_| => diag(SceneErrorKind.Semantic, "/lights", "light index out of range"))
+}
+
 fn ptr_append_seg(base: read Bytes, seg: read Bytes) -> Result(Bytes, SceneDiagnostic) {
     with var b = try map_err(buf_new(bytes_len(read base) +% bytes_len(read seg) +% 4), |_| => diag(SceneErrorKind.Oom, "", "out of memory")) {
         try map_err(buf_append_bytes(inout b, read base), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
