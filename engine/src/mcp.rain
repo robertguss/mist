@@ -128,19 +128,23 @@ fn noop_action() -> McpAction {
     return McpAction { kind: MCP_ACT_NOOP, id_json: "", reply_json: "", req: MistCli.make_empty_req(CMD_VERSION, true) }
 }
 
+fn map_json_mcp_err(e: JsonError) -> McpError {
+    if Eq.eq(read e, read JsonError.Oom) {
+        return McpError.Oom
+    }
+    return McpError.InvalidParams
+}
+
 fn opt_str_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes) -> Result(Bytes, McpError) {
     match Json.obj_get(read doc, obj_idx, read key) {
         err(e) => {
             if Eq.eq(read e, read JsonError.NotFound) {
                 return ok("")
             }
-            if Eq.eq(read e, read JsonError.Oom) {
-                return err(McpError.Oom)
-            }
-            return err(McpError.InvalidParams)
+            return err(map_json_mcp_err(e))
         }
         ok(vidx) => {
-            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            let v = try map_err(Json.get_node(read doc, vidx), map_json_mcp_err)
             match v {
                 JsonVal.JStr(s) => {
                     return ok(s)
@@ -159,13 +163,10 @@ fn opt_bool_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes, def_val: Boo
             if Eq.eq(read e, read JsonError.NotFound) {
                 return ok(def_val)
             }
-            if Eq.eq(read e, read JsonError.Oom) {
-                return err(McpError.Oom)
-            }
-            return err(McpError.InvalidParams)
+            return err(map_json_mcp_err(e))
         }
         ok(vidx) => {
-            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            let v = try map_err(Json.get_node(read doc, vidx), map_json_mcp_err)
             match v {
                 JsonVal.JBool(b) => {
                     return ok(b)
@@ -184,13 +185,10 @@ fn opt_int_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes, def_val: Int)
             if Eq.eq(read e, read JsonError.NotFound) {
                 return ok(def_val)
             }
-            if Eq.eq(read e, read JsonError.Oom) {
-                return err(McpError.Oom)
-            }
-            return err(McpError.InvalidParams)
+            return err(map_json_mcp_err(e))
         }
         ok(vidx) => {
-            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            let v = try map_err(Json.get_node(read doc, vidx), map_json_mcp_err)
             match v {
                 JsonVal.JInt(n) => {
                     return ok(n)
@@ -204,8 +202,8 @@ fn opt_int_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes, def_val: Int)
 }
 
 fn req_int_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes) -> Result(Int, McpError) {
-    let vidx = try map_err(Json.obj_get(read doc, obj_idx, read key), |_| => McpError.InvalidParams)
-    let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+    let vidx = try map_err(Json.obj_get(read doc, obj_idx, read key), map_json_mcp_err)
+    let v = try map_err(Json.get_node(read doc, vidx), map_json_mcp_err)
     match v {
         JsonVal.JInt(n) => {
             return ok(n)
@@ -222,13 +220,10 @@ fn parse_res_field(doc: read JsonDoc, obj_idx: Int, def_res: Int) -> Result(Int,
             if Eq.eq(read e, read JsonError.NotFound) {
                 return ok(def_res)
             }
-            if Eq.eq(read e, read JsonError.Oom) {
-                return err(McpError.Oom)
-            }
-            return err(McpError.InvalidParams)
+            return err(map_json_mcp_err(e))
         }
         ok(vidx) => {
-            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            let v = try map_err(Json.get_node(read doc, vidx), map_json_mcp_err)
             match v {
                 JsonVal.JStr(s) => {
                     return map_err(MistCli.parse_model_res_opt(read s), |ce| {
@@ -475,7 +470,7 @@ fn parse_tool_arguments(tool_name: read Bytes, doc: read JsonDoc, has_args: Bool
 }
 
 fn encode_id_value(doc: read JsonDoc, id_idx: Int) -> Result(Bytes, McpError) {
-    let v = try map_err(Json.get_node(read doc, id_idx), |_| => McpError.InvalidParams)
+    let v = try map_err(Json.get_node(read doc, id_idx), map_json_mcp_err)
     match v {
         JsonVal.JInt(n) => {
             with var b = try map_err(buf_new(24), |_| => McpError.Oom) {
