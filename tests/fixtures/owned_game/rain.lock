@@ -3,4 +3,4 @@ version = 1
 [[package]]
 name = "mist"
 source = "path:../../../engine"
-sha256 = "860548fff95e41b90b90114a1308fdbbaf468bb937067cdf8ff75071a5a56d6d"
+sha256 = "b55f1b670abedf9dd3b957d7438dc6c7c6c2ba7081e06ada8cf44c6670aa00ab"

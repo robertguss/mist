@@ -51,13 +51,13 @@ This roadmap breaks [`DESIGN.md`](../DESIGN.md) into strictly dependency-ordered
 
 ---
 
-## Phase 2B — `RenderPacket` Wire Stream, Pure-Rain PNG Encoder & Tiled CPU Rasterizer
+## Phase 2B — `RenderPacket` Wire Stream, Pure-Rain PNG Encoder & Tiled CPU Rasterizer *(Complete)*
 **Goal:** Establish the single visual oracle before any browser code exists—`RenderPacket` drives a pure-Rain CPU triangle rasterizer and deterministic PNG writer for `mist model sheet` and `mist shot`.
 
-- `engine/src/render_packet.rain` (`module RenderPacket`): Versioned binary stream of sequential `wire(le) struct` records (`PacketHeaderWire`, `CameraWire`, `InstanceWire`, `LightWire`, `PinAnchorWire`) with checked section spans, explicit handedness/clip conventions, and truncation/overflow rejection tests.
-- `engine/src/png.rain` (`module Png`): Pure-Rain PNG encoder (PNG signature, big-endian chunks, IHDR, filter-0 scanlines, stored DEFLATE blocks `<= 65,535` B, Adler-32, CRC-32, IEND; capped at `1024x1024` sheets / `1280x720` shots).
-- `engine/src/render_cpu.rain` (`module RenderCpu`): Tiled pure-Rain CPU triangle rasterizer consuming `RenderPacket` + extracted meshes with a shared opaque lighting equation (hemisphere + directional sun + depth fog), producing 4-angle orthographic contact sheets (`front, right, top, iso`, default `768x768`) and scene shots (`640x360` default).
-- CLI promotions: `mist model sheet <id>` and `mist shot`.
+- [x] `engine/src/render_packet.rain` (`module RenderPacket`): Versioned binary stream of sequential `wire(le) struct` records (`PacketHeaderWire`, `CameraWire`, `InstanceWire`, `LightWire`, `PinAnchorWire` with native `f32` fields), checked section spans, explicit handedness/clip conventions, shared OpenGL/WebGL2 view/projection matrix builders, and truncation/overflow/bad-magic/version/span rejection tests.
+- [x] `engine/src/png.rain` (`module Png`): Pure-Rain PNG encoder (PNG signature, `wire(be)` big-endian chunks, IHDR, filter-0 scanlines, stored DEFLATE blocks `<= 65,535` B, Adler-32, CRC-32, IEND; capped at `1024x1024` sheets / `1280x720` shots; short-write-safe `<= 64 KiB` streaming file writes + `file_sync_fd`).
+- [x] `engine/src/render_cpu.rain` (`module RenderCpu`): `64×64` tiled pure-Rain CPU triangle rasterizer with flat SoA `MeshAtlas` consuming validated `RenderPacket` bytes + extracted meshes with shared opaque lighting (hemisphere + directional sun + depth fog), producing 4-angle orthographic contact sheets (`front, right, top, iso`, default `768x768`) and scene shots (`640x360` default).
+- [x] CLI promotions & *Courier* scene props: `mist model sheet <id> --out FILE`, `mist shot [scene] --out FILE`, `examples/courier/src/models/props.rain` (`model_id = 3` platform, `model_id = 4` beacon), and `tests/test_phase2b.py` independent PNG decoder/verifier.
 
 **Exit Gate:**
 - `mist model sheet` and `mist shot` emit PNGs decoded cleanly by an independent PNG decoder (`python3` `zlib`/struct verifier) with exact dimensions, zero corrupt chunks, and identical byte digests across repeated runs.
