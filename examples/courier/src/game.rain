@@ -347,7 +347,7 @@ fn courier_step_showcase(app: inout CourierGame, world: inout World, input: read
                     ok(plid) => {
                         match Mist.get_transform(read world, plid) {
                             ok(prev_pltr) => {
-                                let phase_rad = int_to_float(app.plat_phase) * 0.045
+                                let phase_rad = int_to_float(app.plat_phase) * 0.055
                                 let nx = Mist.canon_f64(app.plat_base_x + 1.8 * (1.0 - Math.cos(phase_rad)))
                                 let curr_pltr = Transform { pos: Mist.vec3(nx, prev_pltr.pos.y, prev_pltr.pos.z), rot: prev_pltr.rot, scale: prev_pltr.scale }
                                 _ = Mist.set_transform(inout world, plid, curr_pltr)
@@ -376,7 +376,7 @@ fn courier_step_showcase(app: inout CourierGame, world: inout World, input: read
                     ok(pl2id) => {
                         match Mist.get_transform(read world, pl2id) {
                             ok(prev_p2) => {
-                                let phase2 = int_to_float(app.plat_phase) * 0.045
+                                let phase2 = int_to_float(app.plat_phase) * 0.055 + 2.4
                                 let nx2 = Mist.canon_f64(app.plat2_base_x + 1.7 * (1.0 - Math.cos(phase2)))
                                 let curr_p2 = Transform { pos: Mist.vec3(nx2, prev_p2.pos.y, prev_p2.pos.z), rot: prev_p2.rot, scale: prev_p2.scale }
                                 _ = Mist.set_transform(inout world, pl2id, curr_p2)
