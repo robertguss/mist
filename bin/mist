@@ -514,9 +514,9 @@ def run_check_cmd(rain_bin: str, proj_dir: pathlib.Path, as_json: bool) -> int:
 
 
 def is_writable_invocation(cmd: str, rest: List[str]) -> bool:
-    if cmd in ("play", "mcp"):
+    if cmd in ("play", "mcp", "shot"):
         return True
-    if cmd == "model" and rest and rest[0] == "export":
+    if cmd == "model" and rest and rest[0] in ("export", "sheet"):
         return True
     if cmd == "pins" and rest and rest[0] in ("resolve", "create", "delete"):
         return True

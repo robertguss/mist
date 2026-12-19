@@ -105,6 +105,11 @@ pub fn free_cached_extract(r: take CachedExtractResult) -> Unit {
     Mesher.free_extracted_model(take m)
 }
 
+pub fn take_cached_model(r: take CachedExtractResult) -> ExtractedModel {
+    let CachedExtractResult { model: m, cache_hit: _, cache_key: _ } = r
+    return m
+}
+
 pub fn cached_hit(r: read CachedExtractResult) -> Bool {
     return r.cache_hit
 }
