@@ -66,12 +66,12 @@ This roadmap breaks [`DESIGN.md`](../DESIGN.md) into strictly dependency-ordered
 
 ---
 
-## Phase 3 — Conservative 3-Sphere SDF Physics, Headless CLI & Newline JSON-RPC `mist mcp`
+## Phase 3 — Conservative 3-Sphere SDF Physics, Headless CLI & Newline JSON-RPC `mist mcp` *(Complete)*
 **Goal:** Characters jump, walk, and collide cleanly on curved SDF arches and moving platforms, and AI agents drive the Phase 1–3 headless contract via CLI or stdio MCP.
 
-- `engine/src/physics.rain` (`module Physics`): Locked 5-step tick order (`input -> platform/sub-part deltas -> 1..8 substepped combined carry + 3-sphere spine move-and-slide + 4-iter Gauss-Seidel two-plane crease/antiparallel-tangential slide + descending ground-snap -> GameApp.step -> stack 64-bit digest`), sorted swept-AABB broadphase, `uniform_scale > 0` enforcement, excess-motion bound, and `safe_norm3` guards.
-- `engine/src/mist_cli.rain` (`module MistCli`): Full schema-aware CLI (`Cli.*_with`, explicit exit codes, `--json` output, checked stdout writes) for Phase 1–3 executable commands (`check`, `step`, `inspect`, `shot`, `model`, `test` — activating `pins` in Phase 4 once persistence exists).
-- `engine/src/mcp.rain` (`module Mcp`): Newline-delimited UTF-8 JSON-RPC 2.0 stdio server (`protocolVersion: "2024-11-05"`+) listing strictly the executable Phase 1–3 tools, bounded line accumulator, pure `Mcp.handle_json_line` unit tests (bypassing `MockStdio`'s 1024B cap), stderr-only logging, pre-`exec` ambient `print_*` guard in `bin/mist`, and starter game `AGENTS.md` template.
+- [x] `engine/src/physics.rain` (`module Physics`): Locked 5-step tick order (`input -> platform/sub-part deltas -> 1..8 substepped combined carry + 3-sphere spine move-and-slide + 4-iter Gauss-Seidel two-plane crease/antiparallel-tangential slide + descending ground-snap -> GameApp.step -> stack 64-bit digest`), flat SoA `ColliderAtlas`, `when`-safe sorted swept-AABB broadphase, `uniform_scale > 0` enforcement, excess-motion bound, and `safe_norm3` guards.
+- [x] `engine/src/mist_cli.rain` (`module MistCli`): Full schema-aware CLI (`Cli.*_with`, explicit exit codes, `--json` output, checked stdout writes) for Phase 1–3 executable commands (`check`, `step`, `inspect`, `shot`, `model`, `test`, `mcp` — activating `pins`/`play` in Phase 4 once persistence exists).
+- [x] `engine/src/mcp.rain` (`module Mcp`): Newline-delimited UTF-8 JSON-RPC 2.0 stdio server (`protocolVersion: "2024-11-05"`) listing strictly the 8 executable Phase 1–3 tools, bounded `256 KiB` line accumulator with oversized-line draining & recovery, pure `Mcp.handle_json_line` unit tests (bypassing `MockStdio`'s 1024B cap), stderr-only logging, pre-`exec` ambient `print_*` guard in `bin/mist`, starter game `docs/templates/GAME_AGENTS.md` + `examples/courier/AGENTS.md`, and *Courier* 2-arch + moving-platform SDF physics playtest (`scenes/arches_playtest.scene.json` + `replays/recordings/arches_playtest.json` + `tests/test_phase3.py`).
 
 **Exit Gate:**
 - Headless scripted playtest jumps the *Courier* robot across two carved SDF arches and onto a moving platform without tunneling, snagging, or double-carry—verified by both `StateVisitor` assertions and `mist shot` PNGs.

@@ -25,6 +25,9 @@ Because Rain `0.11.0`'s no-file `rain check` / `rain sim` / `rain audit` hardcod
 (cd engine && rain check --forbid-comments src/mist.rain)
 (cd engine && rain format --check --forbid-comments)
 (cd engine && rain test --sanitize)
+(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/physics.rain)
+(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/mist_cli.rain)
+(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/mcp.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/png.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/mesher.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/export_obj.rain)
@@ -40,5 +43,6 @@ Because Rain `0.11.0`'s no-file `rain check` / `rain sim` / `rain audit` hardcod
 python3 tests/test_phase1.py
 python3 tests/test_phase2a.py
 python3 tests/test_phase2b.py
+python3 tests/test_phase3.py
 ```
 Every feature must ship positive and negative tests proving real behavior.
