@@ -20,22 +20,18 @@ Do not violate any locked decision in `DESIGN.md` without explicit human approva
 
 ## Required Verification Gates
 
-### Phase 0 (While `engine/src/main.rain` Smoke Entry Exists)
-```bash
-(cd engine && rain check --forbid-comments src/main.rain)
-(cd engine && rain format --check --forbid-comments)
-(cd engine && rain test --sanitize)
-(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/main.rain)
-(cd engine && rain audit --json --forbid-comments src/main.rain)
-```
-
-### Phase 1+ (Library-Only `engine/` + Consumer Games)
 Because Rain `0.11.0`'s no-file `rain check` / `rain sim` / `rain audit` hardcodes `<src_dir>/main.rain` (`RF-09`), always pass explicit module/fixture paths for library-only `engine/`:
 ```bash
 (cd engine && rain check --forbid-comments src/mist.rain)
 (cd engine && rain format --check --forbid-comments)
 (cd engine && rain test --sanitize)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/replay.rain)
-(cd examples/courier && rain check --forbid-comments && rain test --sanitize && rain audit --json --forbid-comments src/main.rain)
+(cd examples/courier && rain check --forbid-comments && rain format --check --forbid-comments && rain test --sanitize && rain audit --json --forbid-comments src/main.rain)
+(cd examples/courier && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/main.rain)
+./bin/mist check engine
+./bin/mist check examples/courier
+./bin/mist check tests/fixtures/owned_game
+./bin/mist test examples/courier --json
+python3 tests/test_phase1.py
 ```
 Every feature must ship positive and negative tests proving real behavior.
