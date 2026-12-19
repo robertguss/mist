@@ -1,6 +1,8 @@
 module Game
 
 import mist.Mist
+import models.Robot
+import models.StoneArch
 
 pub linear struct CourierGame {
     score: Int,
@@ -158,8 +160,13 @@ pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Re
 }
 
 pub fn courier_build_model(app: read CourierGame, model_id: Int, out: inout SdfBuilder) -> Result(Unit, MistError) {
-    _ = model_id
-    return ok(())
+    if model_id == 1 {
+        return Robot.build_robot(inout out)
+    }
+    if model_id == 2 {
+        return StoneArch.build_stone_arch(inout out)
+    }
+    return err(MistError.ModelInvalid)
 }
 
 impl GameApp for CourierGame {

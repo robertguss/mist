@@ -155,3 +155,127 @@ test "courier 60-tick replay and snapshot round-trip stay bit-identical" {
         }
     }
 }
+
+test "courier robot visor and stone arch underside ray picks match SDF provenance" {
+    match Game.new_courier() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(app0) => {
+            with app = app0 {
+                match Mist.new_sdf_builder() {
+                    err(_) => {
+                        expect(sim_is_active())
+                    }
+                    ok(rb0) => {
+                        with var rb = rb0 {
+                            match Game.courier_build_model(read app, 1, inout rb) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(_) => {
+                                    match Mist.sdf_compile_model(read rb) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(rmdl0) => {
+                                            with rmdl = rmdl0 {
+                                                match Mist.extract_model(read rmdl, GRID_SIM, 4) {
+                                                    err(e) => {
+                                                        expect(sim_is_active())
+                                                        expect(Eq.eq(read e, read MistError.Oom))
+                                                    }
+                                                    ok(rmesh0) => {
+                                                        with rmesh = rmesh0 {
+                                                            expect_eq(Mist.extracted_group_count(read rmesh), 6)
+                                                            let rid = EntityId { slot: 1, gen: 1 }
+                                                            match Mist.make_rest_instances(read rmesh, "player", rid) {
+                                                                err(_) => {
+                                                                    expect(sim_is_active())
+                                                                }
+                                                                ok(ri0) => {
+                                                                    with rinsts = ri0 {
+                                                                        let vray = Ray { origin: Mist.vec3(0.0, 1.55, -3.0), dir: Mist.vec3(0.0, 0.0, 1.0) }
+                                                                        match Mist.pick_model(read rmesh, read rinsts, vray, 0.01, 20.0) {
+                                                                            err(_) => {
+                                                                                expect(sim_is_active())
+                                                                            }
+                                                                            ok(hit) => {
+                                                                                expect(hit.hit)
+                                                                                expect(bytes_eq(read hit.part_path, "robot/head/visor"))
+                                                                            }
+                                                                        }
+                                                                    } close list_free(take rinsts)
+                                                                }
+                                                            }
+                                                        } close Mist.free_extracted_model(take rmesh)
+                                                    }
+                                                }
+                                            } close Mist.sdf_free_model(take rmdl)
+                                        }
+                                    }
+                                }
+                            }
+                        } close Mist.free_sdf_builder(take rb)
+                    }
+                }
+                match Mist.new_sdf_builder() {
+                    err(_) => {
+                        expect(sim_is_active())
+                    }
+                    ok(ab0) => {
+                        with var ab = ab0 {
+                            match Game.courier_build_model(read app, 2, inout ab) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(_) => {
+                                    match Mist.sdf_compile_model(read ab) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(amdl0) => {
+                                            with amdl = amdl0 {
+                                                match Mist.extract_model(read amdl, GRID_SIM, 4) {
+                                                    err(e) => {
+                                                        expect(sim_is_active())
+                                                        expect(Eq.eq(read e, read MistError.Oom))
+                                                    }
+                                                    ok(amesh0) => {
+                                                        with amesh = amesh0 {
+                                                            expect_eq(Mist.extracted_group_count(read amesh), 1)
+                                                            let aid = EntityId { slot: 2, gen: 1 }
+                                                            match Mist.make_rest_instances(read amesh, "stone_arch_01", aid) {
+                                                                err(_) => {
+                                                                    expect(sim_is_active())
+                                                                }
+                                                                ok(ai0) => {
+                                                                    with ainsts = ai0 {
+                                                                        let aray = Ray { origin: Mist.vec3(0.0, 1.0, 0.0), dir: Mist.vec3(0.0, 1.0, 0.0) }
+                                                                        match Mist.pick_model(read amesh, read ainsts, aray, 0.01, 20.0) {
+                                                                            err(_) => {
+                                                                                expect(sim_is_active())
+                                                                            }
+                                                                            ok(hit) => {
+                                                                                expect(hit.hit)
+                                                                                expect(bytes_eq(read hit.part_path, "arch/body"))
+                                                                            }
+                                                                        }
+                                                                    } close list_free(take ainsts)
+                                                                }
+                                                            }
+                                                        } close Mist.free_extracted_model(take amesh)
+                                                    }
+                                                }
+                                            } close Mist.sdf_free_model(take amdl)
+                                        }
+                                    }
+                                }
+                            }
+                        } close Mist.free_sdf_builder(take ab)
+                    }
+                }
+            } close Game.close_courier(take app)
+        }
+    }
+}
