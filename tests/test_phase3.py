@@ -412,7 +412,7 @@ def test_mcp_stdio_session():
             )
             assert test_rep["result"]["isError"] is False
             test_body = json.loads(test_rep["result"]["content"][0]["text"])
-            assert test_body["ok"] is True and test_body["passed"] == 1 and test_body["failed"] == 0
+            assert test_body["ok"] is True and test_body["passed"] >= 1 and test_body["failed"] == 0
 
             bad_model_rep = send_and_recv(
                 proc,

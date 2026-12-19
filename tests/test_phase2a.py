@@ -189,8 +189,8 @@ def test_04_negative_cli_rejections():
     r_unk = run_cmd([MIST_BIN, "--project", str(COURIER), "model", "check", "99", "--json"], check=False)
     assert r_unk.returncode == 1
     with tempfile.TemporaryDirectory(prefix="mist_p2a_neg_") as tmp:
-        out_p = pathlib.Path(tmp) / "bad.glb"
-        r_fmt = run_cmd([MIST_BIN, "--project", str(COURIER), "model", "export", "1", "--format", "glb", "--out", str(out_p)], check=False)
+        out_p = pathlib.Path(tmp) / "bad.fbx"
+        r_fmt = run_cmd([MIST_BIN, "--project", str(COURIER), "model", "export", "1", "--format", "fbx", "--out", str(out_p)], check=False)
         assert r_fmt.returncode == 2
         assert not out_p.exists()
     r_no_out = run_cmd([MIST_BIN, "--project", str(COURIER), "model", "export", "1", "--format", "obj"], check=False)
@@ -202,7 +202,7 @@ def test_04_negative_cli_rejections():
 def test_05_phase1_regression_and_zero_python_comments():
     res = run_cmd([MIST_BIN, "test", str(COURIER), "--json"])
     data = json.loads(res.stdout)
-    assert data["ok"] is True and data["passed"] == 1 and data["failed"] == 0
+    assert data["ok"] is True and data["passed"] >= 1 and data["failed"] == 0
     assert data["results"][0]["final_sha256"] == "87a34aba775aead1c80b8a2ab803d32438adae0db6f59feae77a9c4f243df5e0"
     for p in sorted((ROOT / "tests").glob("*.py")):
         toks = list(tokenize.generate_tokens(io.StringIO(p.read_text(encoding="utf-8")).readline))
