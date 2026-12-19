@@ -4,6 +4,7 @@ import mist.Mist
 import models.Robot
 import models.StoneArch
 import models.Props
+import std.Math
 
 pub linear struct CourierGame {
     score: Int,
@@ -12,17 +13,54 @@ pub linear struct CourierGame {
     grounded: Bool,
     player_slot: Int,
     player_gen: Int,
-    trail: List(Int)
+    trail: List(Int),
+    has_sdf_physics: Bool,
+    phys_atlas: ColliderAtlas,
+    body: CharacterBody,
+    plat_slot: Int,
+    plat_gen: Int,
+    plat_base_x: Float64,
+    plat_phase: Int,
+    arches_crossed: Int,
+    ridden_platform: Bool
 }
 
 pub fn new_courier() -> Result(CourierGame, MistError) {
-    let tr = try map_err(list_new(Int, 16), |_| => MistError.Oom)
-    return ok(CourierGame { score: 0, beacons_lit: 0, player_energy: 100.0, grounded: true, player_slot: -1, player_gen: 0, trail: tr })
+    var tr = try map_err(list_new(Int, 16), |_| => MistError.Oom)
+    match Mist.physics_new_atlas() {
+        err(e) => {
+            list_free(take tr)
+            return err(e)
+        }
+        ok(atlas) => {
+            return ok(CourierGame { score: 0, beacons_lit: 0, player_energy: 100.0, grounded: true, player_slot: -1, player_gen: 0, trail: tr, has_sdf_physics: false, phys_atlas: atlas, body: Mist.physics_default_body(Mist.vec3_zero(), 0.35, 1.92), plat_slot: -1, plat_gen: 0, plat_base_x: 0.0, plat_phase: 0, arches_crossed: 0, ridden_platform: false })
+        }
+    }
 }
 
 pub fn close_courier(app: take CourierGame) -> Unit {
-    let CourierGame { score: _, beacons_lit: _, player_energy: _, grounded: _, player_slot: _, player_gen: _, trail: tr } = app
+    let CourierGame { score: _, beacons_lit: _, player_energy: _, grounded: _, player_slot: _, player_gen: _, trail: tr, has_sdf_physics: _, phys_atlas: atlas, body: _, plat_slot: _, plat_gen: _, plat_base_x: _, plat_phase: _, arches_crossed: _, ridden_platform: _ } = app
+    Mist.physics_free_atlas(take atlas)
     list_free(take tr)
+}
+
+fn ensure_physics_atlas(app: inout CourierGame) -> Result(Unit, MistError) {
+    if Mist.physics_atlas_group_count(read app.phys_atlas) > 0 {
+        return ok(())
+    }
+    with var b2 = try Mist.new_sdf_builder() {
+        try StoneArch.build_stone_arch(inout b2)
+        with m2 = try Mist.sdf_compile_model(read b2) {
+            try Mist.physics_atlas_append_model(inout app.phys_atlas, 2, read m2)
+        } close Mist.sdf_free_model(take m2)
+    } close Mist.free_sdf_builder(take b2)
+    with var b3 = try Mist.new_sdf_builder() {
+        try Props.build_platform(inout b3)
+        with m3 = try Mist.sdf_compile_model(read b3) {
+            try Mist.physics_atlas_append_model(inout app.phys_atlas, 3, read m3)
+        } close Mist.sdf_free_model(take m3)
+    } close Mist.free_sdf_builder(take b3)
+    return ok(())
 }
 
 pub fn courier_init(app: inout CourierGame, world: inout World) -> Result(Unit, MistError) {
@@ -30,11 +68,40 @@ pub fn courier_init(app: inout CourierGame, world: inout World) -> Result(Unit, 
     app.beacons_lit = 0
     app.player_energy = 100.0
     app.grounded = true
+    app.has_sdf_physics = false
+    app.plat_slot = -1
+    app.plat_gen = 0
+    app.plat_base_x = 0.0
+    app.plat_phase = 0
+    app.arches_crossed = 0
+    app.ridden_platform = false
     list_clear(inout app.trail)
     match Mist.find_entity_by_key(read world, "player") {
         ok(pid) => {
             app.player_slot = pid.slot
             app.player_gen = pid.gen
+            if is_ok(Mist.find_entity_by_key(read world, "stone_arch_02")) {
+                try ensure_physics_atlas(inout app)
+                app.has_sdf_physics = true
+                let ptr = try Mist.get_transform(read world, pid)
+                app.body = Mist.physics_default_body(ptr.pos, 0.35, 1.92)
+                app.grounded = false
+                match Mist.find_entity_by_key(read world, "platform_01") {
+                    ok(plid) => {
+                        app.plat_slot = plid.slot
+                        app.plat_gen = plid.gen
+                        match Mist.get_transform(read world, plid) {
+                            ok(pltr) => {
+                                app.plat_base_x = pltr.pos.x
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+            }
             return ok(())
         }
         err(_) => {
@@ -48,7 +115,143 @@ pub fn courier_init(app: inout CourierGame, world: inout World) -> Result(Unit, 
     }
 }
 
+fn push_static_sdf_collider(app: read CourierGame, world: read World, key: read Bytes, model_id: Int, cols: inout List(PhysicsCollider)) -> Unit {
+    match Mist.find_entity_by_key(read world, read key) {
+        ok(eid) => {
+            match Mist.get_transform(read world, eid) {
+                ok(tr) => {
+                    match Mist.physics_atlas_find_group(read app.phys_atlas, model_id, 0) {
+                        ok(gd) => {
+                            match Mist.physics_make_collider(eid, model_id, 0, tr, tr, gd.local_aabb, false, true) {
+                                ok(c) => {
+                                    _ = list_push(inout cols, c)
+                                }
+                                err(_) => {
+                                }
+                            }
+                        }
+                        err(_) => {
+                        }
+                    }
+                }
+                err(_) => {
+                }
+            }
+        }
+        err(_) => {
+        }
+    }
+}
+
+fn courier_step_sdf_physics(app: inout CourierGame, world: inout World, input: read TickInput) -> Unit {
+    let dt = FIXED_DT
+    let tick = Mist.world_tick(read world)
+    match list_new(PhysicsCollider, 8) {
+        err(_) => {
+        }
+        ok(cs0) => {
+            with var cols = cs0 {
+                push_static_sdf_collider(read app, read world, "start_pad", 3, inout cols)
+                push_static_sdf_collider(read app, read world, "stone_arch_01", 2, inout cols)
+                push_static_sdf_collider(read app, read world, "stone_arch_02", 2, inout cols)
+                push_static_sdf_collider(read app, read world, "goal_pad", 3, inout cols)
+                match Mist.entity_id(app.plat_slot, app.plat_gen) {
+                    ok(plid) => {
+                        match Mist.get_transform(read world, plid) {
+                            ok(prev_pltr) => {
+                                app.plat_phase = app.plat_phase +% 1
+                                let phase_rad = int_to_float(app.plat_phase) * 0.045
+                                let nx = Mist.canon_f64(app.plat_base_x + 1.8 * (1.0 - Math.cos(phase_rad)))
+                                let curr_pltr = Transform { pos: Mist.vec3(nx, prev_pltr.pos.y, prev_pltr.pos.z), rot: prev_pltr.rot, scale: prev_pltr.scale }
+                                _ = Mist.set_transform(inout world, plid, curr_pltr)
+                                match Mist.physics_atlas_find_group(read app.phys_atlas, 3, 0) {
+                                    ok(gd) => {
+                                        match Mist.physics_make_collider(plid, 3, 0, prev_pltr, curr_pltr, gd.local_aabb, true, true) {
+                                            ok(pc) => {
+                                                _ = list_push(inout cols, pc)
+                                            }
+                                            err(_) => {
+                                            }
+                                        }
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+                let mx = int_to_float(input.move_x_q) * 0.001
+                let mz = int_to_float(input.move_z_q) * 0.001
+                let vx = Mist.canon_f64(mx * 6.2)
+                let vz = Mist.canon_f64(mz * 6.2)
+                let jump_pressed = (input.buttons & 1) != 0
+                let prev_body = app.body
+                let in_body = CharacterBody { pos: prev_body.pos, vel: Mist.vec3(vx, prev_body.vel.y, vz), radius: prev_body.radius, height: prev_body.height, grounded: prev_body.grounded, ground_normal: prev_body.ground_normal, coyote_ticks: prev_body.coyote_ticks, jump_grace_ticks: prev_body.jump_grace_ticks, has_support: prev_body.has_support, support_entity: prev_body.support_entity, support_group_id: prev_body.support_group_id, excess_motion: prev_body.excess_motion }
+                match Mist.physics_step_character(in_body, read app.phys_atlas, read cols, dt, 24.0, PHYSICS_MAX_WALKABLE_COS, jump_pressed, 11.5, false) {
+                    ok(nb) => {
+                        if jump_pressed and (prev_body.grounded or prev_body.coyote_ticks > 0) {
+                            app.score = app.score +% 5
+                        }
+                        app.body = nb
+                        app.grounded = nb.grounded
+                        match Mist.entity_id(app.player_slot, app.player_gen) {
+                            ok(pid) => {
+                                match Mist.get_transform(read world, pid) {
+                                    ok(ptr) => {
+                                        let next_tr = Transform { pos: nb.pos, rot: ptr.rot, scale: ptr.scale }
+                                        _ = Mist.set_transform(inout world, pid, next_tr)
+                                        _ = Mist.set_velocity(inout world, pid, nb.vel)
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                        if app.arches_crossed == 0 and nb.grounded and nb.pos.x >= 2.0 and nb.pos.x <= 5.6 and nb.pos.y >= 3.3 {
+                            app.arches_crossed = 1
+                            app.score = app.score +% 25
+                        }
+                        if app.arches_crossed == 1 and nb.grounded and nb.pos.x >= 6.8 and nb.pos.x <= 10.4 and nb.pos.y >= 3.3 {
+                            app.arches_crossed = 2
+                            app.score = app.score +% 25
+                        }
+                        if nb.grounded and nb.has_support and nb.support_entity.slot == app.plat_slot and nb.support_entity.gen == app.plat_gen {
+                            app.ridden_platform = true
+                        }
+                        if app.beacons_lit == 0 and nb.pos.x >= 17.6 and nb.pos.y >= 3.3 {
+                            app.beacons_lit = 1
+                            app.score = app.score +% 100
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+            } close list_free(take cols)
+        }
+    }
+    var next_e = Mist.canon_f64(app.player_energy - 0.05)
+    if next_e < 0.0 {
+        next_e = 0.0
+    }
+    app.player_energy = next_e
+    app.score = app.score +% 1
+    if unwrap_or(rem_checked(tick, 60), 1) == 0 and list_len(read app.trail) < 64 {
+        _ = list_push(inout app.trail, app.score)
+    }
+}
+
 pub fn courier_step(app: inout CourierGame, world: inout World, input: read TickInput) -> Unit {
+    if app.has_sdf_physics {
+        courier_step_sdf_physics(inout app, inout world, read input)
+        return ()
+    }
     let dt = FIXED_DT
     let tick = Mist.world_tick(read world)
     match Mist.entity_id(app.player_slot, app.player_gen) {
@@ -129,6 +332,28 @@ pub fn courier_visit_state(app: read CourierGame, v: inout StateVisitor) -> Unit
             }
         }
     }
+    if app.has_sdf_physics {
+        let p = str_slice("physics")
+        Mist.visit_bool(inout v, o, p, str_slice("has_sdf_physics"), app.has_sdf_physics)
+        Mist.visit_int(inout v, o, p, str_slice("arches_crossed"), app.arches_crossed)
+        Mist.visit_bool(inout v, o, p, str_slice("ridden_platform"), app.ridden_platform)
+        Mist.visit_int(inout v, o, p, str_slice("plat_slot"), app.plat_slot)
+        Mist.visit_int(inout v, o, p, str_slice("plat_gen"), app.plat_gen)
+        Mist.visit_f64(inout v, o, p, str_slice("plat_base_x"), app.plat_base_x)
+        Mist.visit_int(inout v, o, p, str_slice("plat_phase"), app.plat_phase)
+        Mist.visit_f64(inout v, o, p, str_slice("body_px"), app.body.pos.x)
+        Mist.visit_f64(inout v, o, p, str_slice("body_py"), app.body.pos.y)
+        Mist.visit_f64(inout v, o, p, str_slice("body_pz"), app.body.pos.z)
+        Mist.visit_f64(inout v, o, p, str_slice("body_vx"), app.body.vel.x)
+        Mist.visit_f64(inout v, o, p, str_slice("body_vy"), app.body.vel.y)
+        Mist.visit_f64(inout v, o, p, str_slice("body_vz"), app.body.vel.z)
+        Mist.visit_int(inout v, o, p, str_slice("coyote_ticks"), app.body.coyote_ticks)
+        Mist.visit_int(inout v, o, p, str_slice("jump_grace_ticks"), app.body.jump_grace_ticks)
+        Mist.visit_bool(inout v, o, p, str_slice("has_support"), app.body.has_support)
+        Mist.visit_int(inout v, o, p, str_slice("support_slot"), app.body.support_entity.slot)
+        Mist.visit_int(inout v, o, p, str_slice("support_gen"), app.body.support_entity.gen)
+        Mist.visit_int(inout v, o, p, str_slice("support_group_id"), app.body.support_group_id)
+    }
 }
 
 pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Result(Unit, MistError) {
@@ -157,6 +382,47 @@ pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Re
     app.grounded = grounded
     app.player_slot = pslot
     app.player_gen = pgen
+    app.has_sdf_physics = false
+    app.arches_crossed = 0
+    app.ridden_platform = false
+    app.plat_slot = -1
+    app.plat_gen = 0
+    app.plat_base_x = 0.0
+    app.plat_phase = 0
+    if Mist.reader_remaining(read r) > 0 {
+        let p = str_slice("physics")
+        let has_p = try Mist.read_bool(inout r, o, p, str_slice("has_sdf_physics"))
+        let ac = try Mist.read_int(inout r, o, p, str_slice("arches_crossed"))
+        let rp = try Mist.read_bool(inout r, o, p, str_slice("ridden_platform"))
+        let pl_s = try Mist.read_int(inout r, o, p, str_slice("plat_slot"))
+        let pl_g = try Mist.read_int(inout r, o, p, str_slice("plat_gen"))
+        let pl_bx = try Mist.read_f64(inout r, o, p, str_slice("plat_base_x"))
+        let pl_ph = try Mist.read_int(inout r, o, p, str_slice("plat_phase"))
+        let px = try Mist.read_f64(inout r, o, p, str_slice("body_px"))
+        let py = try Mist.read_f64(inout r, o, p, str_slice("body_py"))
+        let pz = try Mist.read_f64(inout r, o, p, str_slice("body_pz"))
+        let vx = try Mist.read_f64(inout r, o, p, str_slice("body_vx"))
+        let vy = try Mist.read_f64(inout r, o, p, str_slice("body_vy"))
+        let vz = try Mist.read_f64(inout r, o, p, str_slice("body_vz"))
+        let coy = try Mist.read_int(inout r, o, p, str_slice("coyote_ticks"))
+        let jg = try Mist.read_int(inout r, o, p, str_slice("jump_grace_ticks"))
+        let hs = try Mist.read_bool(inout r, o, p, str_slice("has_support"))
+        let ss = try Mist.read_int(inout r, o, p, str_slice("support_slot"))
+        let sg = try Mist.read_int(inout r, o, p, str_slice("support_gen"))
+        let sgid = try Mist.read_int(inout r, o, p, str_slice("support_group_id"))
+        let se = try Mist.entity_id(ss, sg)
+        if has_p {
+            try ensure_physics_atlas(inout app)
+        }
+        app.has_sdf_physics = has_p
+        app.arches_crossed = ac
+        app.ridden_platform = rp
+        app.plat_slot = pl_s
+        app.plat_gen = pl_g
+        app.plat_base_x = pl_bx
+        app.plat_phase = pl_ph
+        app.body = CharacterBody { pos: Mist.vec3(px, py, pz), vel: Mist.vec3(vx, vy, vz), radius: 0.35, height: 1.92, grounded: grounded, ground_normal: Mist.vec3(0.0, 1.0, 0.0), coyote_ticks: coy, jump_grace_ticks: jg, has_support: hs, support_entity: se, support_group_id: sgid, excess_motion: false }
+    }
     return ok(())
 }
 
