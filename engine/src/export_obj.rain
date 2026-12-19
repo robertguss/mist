@@ -105,6 +105,26 @@ pub fn free_cached_extract(r: take CachedExtractResult) -> Unit {
     Mesher.free_extracted_model(take m)
 }
 
+pub fn cached_hit(r: read CachedExtractResult) -> Bool {
+    return r.cache_hit
+}
+
+pub fn cached_key(r: read CachedExtractResult) -> Result(Bytes, ExportError) {
+    return map_err(bytes_clone(read r.cache_key), |_| => ExportError.Oom)
+}
+
+pub fn cached_recipe_sha256(r: read CachedExtractResult) -> Result(Bytes, ExportError) {
+    return map_err(Mesher.extracted_recipe_sha256(read r.model), |_| => ExportError.Oom)
+}
+
+pub fn cached_mesh_sha256(r: read CachedExtractResult) -> Result(Bytes, ExportError) {
+    return map_err(Mesher.extracted_mesh_sha256(read r.model), |_| => ExportError.Oom)
+}
+
+pub fn export_cached_obj_file(path: read Bytes, r: read CachedExtractResult) -> Result(ObjExportStats, ExportError) with Files {
+    return export_obj_file(read path, read r.model)
+}
+
 pub fn drain_buf_with(buf: inout ByteBuf, write_fn: fn(read ByteBuf) -> Result(Int, Int)) -> Result(Int, ExportError) {
     var total = 0
     while buf_len(read buf) > 0 {

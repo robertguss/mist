@@ -4,6 +4,10 @@ import Geometry
 import Ecs
 import Replay
 import Scene
+import Sdf
+import Mesher
+import Picking
+import ExportObj
 import std.Cli
 import std.Crypto
 import std.Fmt
@@ -22,6 +26,8 @@ pub const CMD_STEP: Int = 2
 pub const CMD_INSPECT: Int = 3
 pub const CMD_TEST: Int = 4
 pub const CMD_UNSUPPORTED: Int = 5
+pub const CMD_MODEL_CHECK: Int = 6
+pub const CMD_MODEL_EXPORT: Int = 7
 
 derive(Eq)
 pub enum MistError {
@@ -33,11 +39,9 @@ pub enum MistError {
     SnapshotMismatch,
     IncompatibleSchema,
     NonFiniteState,
-    UnsupportedCommand
-}
-
-pub linear struct SdfBuilder {
-    reserved: List(Int)
+    UnsupportedCommand,
+    ModelInvalid,
+    MeshInvalid
 }
 
 pub trait GameApp {
@@ -67,7 +71,13 @@ pub struct CliRequest {
     record_tape_path: Bytes,
     inspect_target: Bytes,
     test_target: Bytes,
-    unsupported_name: Bytes
+    unsupported_name: Bytes,
+    model_id: Int,
+    model_res: Int,
+    model_workers: Int,
+    export_format: Bytes,
+    out_path: Bytes,
+    no_cache: Bool
 }
 
 pub struct StepExecOut {
@@ -99,14 +109,267 @@ pub struct TapeExecOut {
     diff: DiffResult
 }
 
+fn map_sdf_err(e: SdfError) -> MistError {
+    match e {
+        SdfError.Oom => {
+            return MistError.Oom
+        }
+        SdfError.NonFinite => {
+            return MistError.NonFiniteState
+        }
+        _ => {
+            return MistError.ModelInvalid
+        }
+    }
+}
+
+fn map_mesh_err(e: MeshError) -> MistError {
+    match e {
+        MeshError.Oom => {
+            return MistError.Oom
+        }
+        MeshError.NonFinite => {
+            return MistError.NonFiniteState
+        }
+        _ => {
+            return MistError.MeshInvalid
+        }
+    }
+}
+
+fn map_pick_err(e: PickError) -> MistError {
+    match e {
+        PickError.Oom => {
+            return MistError.Oom
+        }
+        PickError.NonFinite => {
+            return MistError.NonFiniteState
+        }
+        _ => {
+            return MistError.MeshInvalid
+        }
+    }
+}
+
+fn map_export_err(e: ExportError) -> MistError {
+    match e {
+        ExportError.Oom => {
+            return MistError.Oom
+        }
+        ExportError.MeshFailed => {
+            return MistError.MeshInvalid
+        }
+        ExportError.InvalidPath => {
+            return MistError.CliUsage
+        }
+        _ => {
+            return MistError.Io
+        }
+    }
+}
+
 pub fn new_sdf_builder() -> Result(SdfBuilder, MistError) {
-    let xs = try map_err(list_new(Int, 4), |_| => MistError.Oom)
-    return ok(SdfBuilder { reserved: xs })
+    return map_err(Sdf.new_builder(), map_sdf_err)
 }
 
 pub fn free_sdf_builder(b: take SdfBuilder) -> Unit {
-    let SdfBuilder { reserved: xs } = b
-    list_free(take xs)
+    Sdf.free_builder(take b)
+}
+
+pub fn sdf_default_material() -> SdfMaterial {
+    return Sdf.default_material()
+}
+
+pub fn sdf_material(r: Float64, g: Float64, b: Float64, roughness: Float64, metallic: Float64, emissive: Float64, flat_shaded: Bool) -> Result(SdfMaterial, MistError) {
+    return map_err(Sdf.make_material(r, g, b, roughness, metallic, emissive, flat_shaded), map_sdf_err)
+}
+
+pub fn sdf_begin_group(b: inout SdfBuilder, name: read Bytes, parent_group_id: Int, attach_socket: read Bytes, offset: Vec3, rot: Quat) -> Result(Int, MistError) {
+    return map_err(Sdf.begin_group(inout b, read name, parent_group_id, read attach_socket, offset, rot), map_sdf_err)
+}
+
+pub fn sdf_set_group_root(b: inout SdfBuilder, group_id: Int, node_id: Int) -> Result(Unit, MistError) {
+    return map_err(Sdf.set_group_root(inout b, group_id, node_id), map_sdf_err)
+}
+
+pub fn sdf_add_socket(b: inout SdfBuilder, parent_group_id: Int, name: read Bytes, pos: Vec3, rot: Quat) -> Result(Unit, MistError) {
+    return map_err(Sdf.add_socket(inout b, parent_group_id, read name, pos, rot), map_sdf_err)
+}
+
+pub fn sdf_node_outer_aabb(b: read SdfBuilder, node_id: Int) -> Result(Aabb, MistError) {
+    return map_err(Sdf.node_outer_aabb(read b, node_id), map_sdf_err)
+}
+
+pub fn sdf_node_layout_box(b: read SdfBuilder, node_id: Int) -> Result(Aabb, MistError) {
+    return map_err(Sdf.node_layout_box(read b, node_id), map_sdf_err)
+}
+
+pub fn sdf_set_layout_box(b: inout SdfBuilder, node_id: Int, aabb: Aabb) -> Result(Unit, MistError) {
+    return map_err(Sdf.set_layout_box(inout b, node_id, aabb), map_sdf_err)
+}
+
+pub fn sdf_sphere(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, radius: Float64, mat: SdfMaterial) -> Result(Int, MistError) {
+    return map_err(Sdf.sphere(inout b, read path, required_visible, radius, mat), map_sdf_err)
+}
+
+pub fn sdf_rounded_box(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, hx: Float64, hy: Float64, hz: Float64, bevel_r: Float64, mat: SdfMaterial) -> Result(Int, MistError) {
+    return map_err(Sdf.rounded_box(inout b, read path, required_visible, hx, hy, hz, bevel_r, mat), map_sdf_err)
+}
+
+pub fn sdf_capsule(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, radius: Float64, half_height: Float64, mat: SdfMaterial) -> Result(Int, MistError) {
+    return map_err(Sdf.capsule(inout b, read path, required_visible, radius, half_height, mat), map_sdf_err)
+}
+
+pub fn sdf_cylinder(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, radius: Float64, half_height: Float64, mat: SdfMaterial) -> Result(Int, MistError) {
+    return map_err(Sdf.cylinder(inout b, read path, required_visible, radius, half_height, mat), map_sdf_err)
+}
+
+pub fn sdf_cone(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, bottom_r: Float64, top_r: Float64, half_height: Float64, mat: SdfMaterial) -> Result(Int, MistError) {
+    return map_err(Sdf.cone(inout b, read path, required_visible, bottom_r, top_r, half_height, mat), map_sdf_err)
+}
+
+pub fn sdf_torus(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, major_r: Float64, minor_r: Float64, mat: SdfMaterial) -> Result(Int, MistError) {
+    return map_err(Sdf.torus(inout b, read path, required_visible, major_r, minor_r, mat), map_sdf_err)
+}
+
+pub fn sdf_union(b: inout SdfBuilder, left: Int, right: Int) -> Result(Int, MistError) {
+    return map_err(Sdf.op_union(inout b, left, right), map_sdf_err)
+}
+
+pub fn sdf_smooth_union(b: inout SdfBuilder, left: Int, right: Int, k: Float64) -> Result(Int, MistError) {
+    return map_err(Sdf.op_smooth_union(inout b, left, right, k), map_sdf_err)
+}
+
+pub fn sdf_subtract(b: inout SdfBuilder, target: Int, cutter: Int) -> Result(Int, MistError) {
+    return map_err(Sdf.op_subtract(inout b, target, cutter), map_sdf_err)
+}
+
+pub fn sdf_smooth_subtract(b: inout SdfBuilder, target: Int, cutter: Int, k: Float64) -> Result(Int, MistError) {
+    return map_err(Sdf.op_smooth_subtract(inout b, target, cutter, k), map_sdf_err)
+}
+
+pub fn sdf_intersect(b: inout SdfBuilder, left: Int, right: Int) -> Result(Int, MistError) {
+    return map_err(Sdf.op_intersect(inout b, left, right), map_sdf_err)
+}
+
+pub fn sdf_translate(b: inout SdfBuilder, child: Int, offset: Vec3) -> Result(Int, MistError) {
+    return map_err(Sdf.translate(inout b, child, offset), map_sdf_err)
+}
+
+pub fn sdf_rotate(b: inout SdfBuilder, child: Int, rot: Quat) -> Result(Int, MistError) {
+    return map_err(Sdf.rotate(inout b, child, rot), map_sdf_err)
+}
+
+pub fn sdf_uniform_scale(b: inout SdfBuilder, child: Int, s: Float64) -> Result(Int, MistError) {
+    return map_err(Sdf.uniform_scale(inout b, child, s), map_sdf_err)
+}
+
+pub fn sdf_mirror_x(b: inout SdfBuilder, child: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, MistError) {
+    return map_err(Sdf.mirror_x(inout b, child, read pos_suffix, read neg_suffix), map_sdf_err)
+}
+
+pub fn sdf_mirror_y(b: inout SdfBuilder, child: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, MistError) {
+    return map_err(Sdf.mirror_y(inout b, child, read pos_suffix, read neg_suffix), map_sdf_err)
+}
+
+pub fn sdf_mirror_z(b: inout SdfBuilder, child: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, MistError) {
+    return map_err(Sdf.mirror_z(inout b, child, read pos_suffix, read neg_suffix), map_sdf_err)
+}
+
+pub fn sdf_radial_array(b: inout SdfBuilder, child: Int, count: Int, axis: Vec3) -> Result(Int, MistError) {
+    return map_err(Sdf.radial_array(inout b, child, count, axis), map_sdf_err)
+}
+
+pub fn sdf_on_top_of(b: inout SdfBuilder, child: Int, target: Int, clearance: Float64) -> Result(Int, MistError) {
+    return map_err(Sdf.on_top_of(inout b, child, target, clearance), map_sdf_err)
+}
+
+pub fn sdf_under(b: inout SdfBuilder, child: Int, target: Int, clearance: Float64) -> Result(Int, MistError) {
+    return map_err(Sdf.under(inout b, child, target, clearance), map_sdf_err)
+}
+
+pub fn sdf_flush_front(b: inout SdfBuilder, child: Int, target: Int, clearance: Float64) -> Result(Int, MistError) {
+    return map_err(Sdf.flush_front(inout b, child, target, clearance), map_sdf_err)
+}
+
+pub fn sdf_centered_on(b: inout SdfBuilder, child: Int, target: Int) -> Result(Int, MistError) {
+    return map_err(Sdf.centered_on(inout b, child, target), map_sdf_err)
+}
+
+pub fn sdf_attach_socket(b: inout SdfBuilder, child: Int, socket_name: read Bytes) -> Result(Int, MistError) {
+    return map_err(Sdf.attach_socket(inout b, child, read socket_name), map_sdf_err)
+}
+
+pub fn sdf_probe_surface_axis(b: read SdfBuilder, root: Int, origin: Vec3, dir: Vec3, t_min: Float64, t_max: Float64) -> Result(Float64, MistError) {
+    return map_err(Sdf.probe_surface_axis(read b, root, origin, dir, t_min, t_max), map_sdf_err)
+}
+
+pub fn sdf_compile_model(b: read SdfBuilder) -> Result(SdfModel, MistError) {
+    return map_err(Sdf.compile_model(read b), map_sdf_err)
+}
+
+pub fn sdf_free_model(m: take SdfModel) -> Unit {
+    Sdf.free_model(take m)
+}
+
+pub fn extract_model(m: read SdfModel, res: Int, workers: Int) -> Result(ExtractedModel, MistError) {
+    return map_err(Mesher.extract_model(read m, res, workers), map_mesh_err)
+}
+
+pub fn free_extracted_model(m: take ExtractedModel) -> Unit {
+    Mesher.free_extracted_model(take m)
+}
+
+pub fn extracted_group_count(m: read ExtractedModel) -> Int {
+    return Mesher.extracted_group_count(read m)
+}
+
+pub fn extracted_vert_count(m: read ExtractedModel) -> Int {
+    return Mesher.extracted_vert_count(read m)
+}
+
+pub fn extracted_tri_count(m: read ExtractedModel) -> Int {
+    return Mesher.extracted_tri_count(read m)
+}
+
+pub fn extracted_mesh_sha256(m: read ExtractedModel) -> Result(Bytes, MistError) {
+    return map_err(Mesher.extracted_mesh_sha256(read m), map_mesh_err)
+}
+
+pub fn make_rest_instances(model: read ExtractedModel, entity_key: read Bytes, entity_id: EntityId) -> Result(List(PickInstance), MistError) {
+    return map_err(Picking.make_rest_instances(read model, read entity_key, entity_id), map_pick_err)
+}
+
+pub fn pick_model(model: read ExtractedModel, instances: read List(PickInstance), ray: Ray, t_min: Float64, t_max: Float64) -> Result(PickResult, MistError) {
+    return map_err(Picking.pick_model(read model, read instances, ray, t_min, t_max), map_pick_err)
+}
+
+pub fn camera_ray(cam: SceneCamera, uv_x: Float64, uv_y: Float64, aspect: Float64) -> Result(Ray, MistError) {
+    return map_err(Picking.camera_ray(cam, uv_x, uv_y, aspect), map_pick_err)
+}
+
+pub fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    return Geometry.vec3_sub(a, b)
+}
+
+pub fn quat_from_axis_angle(axis: Vec3, rad: Float64) -> Quat {
+    return Geometry.quat_from_axis_angle(axis, rad)
+}
+
+pub fn mat4_identity() -> Mat4 {
+    return Geometry.mat4_identity()
+}
+
+pub fn mat4_from_trs(pos: Vec3, rot: Quat, scale: Vec3) -> Mat4 {
+    return Geometry.mat4_from_trs(pos, rot, scale)
+}
+
+pub fn aabb_center(b: Aabb) -> Vec3 {
+    return Geometry.aabb_center(b)
+}
+
+pub fn aabb_extents(b: Aabb) -> Vec3 {
+    return Geometry.aabb_extents(b)
 }
 
 pub fn canon_f64(x: Float64) -> Float64 {
@@ -572,6 +835,12 @@ pub fn write_error(e: read MistError) -> Unit with Stdio {
         MistError.UnsupportedCommand => {
             _ = stdio_write_err("mist: command not yet enabled in this phase")
         }
+        MistError.ModelInvalid => {
+            _ = stdio_write_err("mist: invalid SDF model recipe or unknown model_id")
+        }
+        MistError.MeshInvalid => {
+            _ = stdio_write_err("mist: mesh extraction or manifold/coverage validation failed")
+        }
     }
 }
 
@@ -610,12 +879,30 @@ fn parse_nonneg_int_opt(val: read Bytes) -> Result(Int, MistError) {
     return ok(n)
 }
 
+fn parse_model_res_opt(val: read Bytes) -> Result(Int, MistError) {
+    if bytes_eq(read val, "sim") {
+        return ok(GRID_SIM)
+    }
+    if bytes_eq(read val, "preview") {
+        return ok(GRID_PREVIEW)
+    }
+    if bytes_eq(read val, "high") {
+        return ok(GRID_HIGH)
+    }
+    let sl = try map_err(bytes_slice(read val, 0, bytes_len(read val)), |_| => MistError.Oom)
+    let n = try map_err(slice_parse_int(sl), |_| => MistError.CliUsage)
+    if n < 8 or n > MAX_GRID_DIM {
+        return err(MistError.CliUsage)
+    }
+    return ok(n)
+}
+
 fn make_empty_req(kind: Int, as_json: Bool) -> CliRequest {
-    return CliRequest { kind: kind, as_json: as_json, ticks: 0, keyframe_interval: 60, scene_path: "", scene_raw: "", has_scene: false, replay_path: "", replay_raw: "", has_replay: false, restore_snap_path: "", restore_snap_raw: "", has_restore_snap: false, save_snap_path: "", record_tape_path: "", inspect_target: "world", test_target: "", unsupported_name: "" }
+    return CliRequest { kind: kind, as_json: as_json, ticks: 0, keyframe_interval: 60, scene_path: "", scene_raw: "", has_scene: false, replay_path: "", replay_raw: "", has_replay: false, restore_snap_path: "", restore_snap_raw: "", has_restore_snap: false, save_snap_path: "", record_tape_path: "", inspect_target: "world", test_target: "", unsupported_name: "", model_id: 0, model_res: GRID_PREVIEW, model_workers: MESHER_WORKERS, export_format: "", out_path: "", no_cache: false }
 }
 
 pub fn prepare_cli_request_from_args(argv: read List(Bytes)) -> Result(CliRequest, MistError) with Files {
-    with var vopts = try map_err(list_new(Bytes, 12), |_| => MistError.Oom) {
+    with var vopts = try map_err(list_new(Bytes, 16), |_| => MistError.Oom) {
         _ = try map_err(list_push(inout vopts, "--ticks"), |_| => MistError.Oom)
         _ = try map_err(list_push(inout vopts, "--scene"), |_| => MistError.Oom)
         _ = try map_err(list_push(inout vopts, "--replay"), |_| => MistError.Oom)
@@ -626,6 +913,10 @@ pub fn prepare_cli_request_from_args(argv: read List(Bytes)) -> Result(CliReques
         _ = try map_err(list_push(inout vopts, "--at"), |_| => MistError.Oom)
         _ = try map_err(list_push(inout vopts, "--snap"), |_| => MistError.Oom)
         _ = try map_err(list_push(inout vopts, "--tape"), |_| => MistError.Oom)
+        _ = try map_err(list_push(inout vopts, "--res"), |_| => MistError.Oom)
+        _ = try map_err(list_push(inout vopts, "--workers"), |_| => MistError.Oom)
+        _ = try map_err(list_push(inout vopts, "--format"), |_| => MistError.Oom)
+        _ = try map_err(list_push(inout vopts, "--out"), |_| => MistError.Oom)
         let as_json = Cli.has_flag_with(read argv, read vopts, "--json")
         let pcnt = Cli.positional_count_with(read argv, read vopts)
         if pcnt == 0 {
@@ -779,6 +1070,72 @@ pub fn prepare_cli_request_from_args(argv: read List(Bytes)) -> Result(CliReques
                 }
                 err(e) => {
                     if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistError.CliUsage)
+                    }
+                }
+            }
+            return ok(req)
+        }
+        if bytes_eq(read cmd, "model") {
+            if pcnt < 3 {
+                return err(MistError.CliUsage)
+            }
+            let sub = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistError.CliUsage)
+            let mid_b = try map_err(Cli.positional_at_with(read argv, read vopts, 2), |_| => MistError.CliUsage)
+            let mid = try parse_nonneg_int_opt(read mid_b)
+            var kind = CMD_MODEL_CHECK
+            if bytes_eq(read sub, "export") {
+                kind = CMD_MODEL_EXPORT
+            } else if not bytes_eq(read sub, "check") {
+                return err(MistError.CliUsage)
+            }
+            var req = make_empty_req(kind, as_json)
+            req.model_id = mid
+            req.no_cache = Cli.has_flag_with(read argv, read vopts, "--no-cache")
+            match Cli.get_option_with(read argv, read vopts, "--res") {
+                ok(rv) => {
+                    req.model_res = try parse_model_res_opt(read rv)
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--workers") {
+                ok(wv) => {
+                    let w = try parse_nonneg_int_opt(read wv)
+                    if w != 1 and w != 4 {
+                        return err(MistError.CliUsage)
+                    }
+                    req.model_workers = w
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistError.CliUsage)
+                    }
+                }
+            }
+            if kind == CMD_MODEL_EXPORT {
+                match Cli.get_option_with(read argv, read vopts, "--format") {
+                    ok(fv) => {
+                        if not bytes_eq(read fv, "obj") {
+                            return err(MistError.CliUsage)
+                        }
+                        req.export_format = fv
+                    }
+                    err(_) => {
+                        return err(MistError.CliUsage)
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--out") {
+                    ok(op) => {
+                        if bytes_len(read op) == 0 {
+                            return err(MistError.CliUsage)
+                        }
+                        req.out_path = op
+                    }
+                    err(_) => {
                         return err(MistError.CliUsage)
                     }
                 }
@@ -1418,6 +1775,123 @@ pub fn exec_tape_pure[G: GameApp](app: inout G, world: inout World, req: read Cl
     }
 }
 
+fn append_aabb_json(b: inout ByteBuf, box: Aabb) -> Result(Unit, MistError) {
+    try map_err(buf_append_slice(inout b, str_slice("{\"min\":[")), |_| => MistError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(box.min.x)), |_| => MistError.Oom)
+    try map_err(buf_push_byte(inout b, 44), |_| => MistError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(box.min.y)), |_| => MistError.Oom)
+    try map_err(buf_push_byte(inout b, 44), |_| => MistError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(box.min.z)), |_| => MistError.Oom)
+    try map_err(buf_append_slice(inout b, str_slice("],\"max\":[")), |_| => MistError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(box.max.x)), |_| => MistError.Oom)
+    try map_err(buf_push_byte(inout b, 44), |_| => MistError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(box.max.y)), |_| => MistError.Oom)
+    try map_err(buf_push_byte(inout b, 44), |_| => MistError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(box.max.z)), |_| => MistError.Oom)
+    return map_err(buf_append_slice(inout b, str_slice("]}")), |_| => MistError.Oom)
+}
+
+pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, MistError) with Stdio, Files {
+    if req.kind == CMD_MODEL_CHECK {
+        with mesh = try extract_model(read mdl, req.model_res, req.model_workers) {
+            let bounds = try map_err(Mesher.extracted_rest_bounds(read mesh), map_mesh_err)
+            let rsha = try map_err(Mesher.extracted_recipe_sha256(read mesh), map_mesh_err)
+            let msha = try map_err(Mesher.extracted_mesh_sha256(read mesh), map_mesh_err)
+            with var b = try map_err(buf_new(512), |_| => MistError.Oom) {
+                try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"model_id\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, req.model_id), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"grid_res\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, req.model_res), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"workers\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, req.model_workers), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"groups\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, Mesher.extracted_group_count(read mesh)), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"parts\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, Mesher.extracted_part_count(read mesh) -% 1), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"topo_verts\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, Mesher.extracted_total_topo_verts(read mesh)), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"topo_tris\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, Mesher.extracted_total_topo_tris(read mesh)), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"verts\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, Mesher.extracted_vert_count(read mesh)), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"tris\":")), |_| => MistError.Oom)
+                try map_err(buf_append_int(inout b, Mesher.extracted_tri_count(read mesh)), |_| => MistError.Oom)
+                try map_err(buf_append_slice(inout b, str_slice(",\"recipe_sha256\":")), |_| => MistError.Oom)
+                try map_err(Replay.append_json_escaped(inout b, read rsha), map_replay_err)
+                try map_err(buf_append_slice(inout b, str_slice(",\"mesh_sha256\":")), |_| => MistError.Oom)
+                try map_err(Replay.append_json_escaped(inout b, read msha), map_replay_err)
+                try map_err(buf_append_slice(inout b, str_slice(",\"bounds\":")), |_| => MistError.Oom)
+                try append_aabb_json(inout b, bounds)
+                try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
+                let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
+                let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
+                if not write_stdout_checked(read line) {
+                    return ok(1)
+                }
+                return ok(0)
+            } close buf_free(take b)
+        } close free_extracted_model(take mesh)
+    }
+    with cached = try map_err(ExportObj.load_or_extract_cached(".mist/cache", read mdl, req.model_res, req.model_workers, not req.no_cache), map_export_err) {
+        let stats = try map_err(ExportObj.export_cached_obj_file(read req.out_path, read cached), map_export_err)
+        let rsha = try map_err(ExportObj.cached_recipe_sha256(read cached), map_export_err)
+        let msha = try map_err(ExportObj.cached_mesh_sha256(read cached), map_export_err)
+        let ckey = try map_err(ExportObj.cached_key(read cached), map_export_err)
+        with var b = try map_err(buf_new(512), |_| => MistError.Oom) {
+            try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"model_id\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, req.model_id), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"format\":\"obj\",\"out\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read req.out_path), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"cache_hit\":")), |_| => MistError.Oom)
+            if ExportObj.cached_hit(read cached) {
+                try map_err(buf_append_slice(inout b, str_slice("true")), |_| => MistError.Oom)
+            } else {
+                try map_err(buf_append_slice(inout b, str_slice("false")), |_| => MistError.Oom)
+            }
+            try map_err(buf_append_slice(inout b, str_slice(",\"cache_key\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read ckey), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"bytes_written\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, stats.bytes_written), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"grid_res\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, req.model_res), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"workers\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, req.model_workers), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"groups\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, stats.groups), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"verts\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, stats.verts), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"tris\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, stats.tris), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"recipe_sha256\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read rsha), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"mesh_sha256\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read msha), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"bounds\":")), |_| => MistError.Oom)
+            try append_aabb_json(inout b, stats.bounds)
+            try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
+            let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
+            let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
+            if not write_stdout_checked(read line) {
+                return ok(1)
+            }
+            return ok(0)
+        } close buf_free(take b)
+    } close ExportObj.free_cached_extract(take cached)
+}
+
+pub fn exec_build_model_pure[G: GameApp](app: read G, model_id: Int) -> Result(SdfBuilder, MistError) {
+    var b = try Mist.new_sdf_builder()
+    match GameApp.build_model(read app, model_id, inout b) {
+        ok(_) => {
+            return ok(b)
+        }
+        err(e) => {
+            Mist.free_sdf_builder(take b)
+            return err(e)
+        }
+    }
+}
+
 pub fn close_generic_app[G: GameApp](app: take G) -> Unit {
     GameApp.close_app(take app)
 }
@@ -1467,6 +1941,16 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                         return Mist.finish_test_summary_io(failed == 0 and n > 0, n, passed, failed, read res_buf)
                     } close buf_free(take res_buf)
                 } close list_free(take tape_paths)
+            }
+            if req.kind == CMD_MODEL_CHECK or req.kind == CMD_MODEL_EXPORT {
+                let b_res = when (read app_c) {
+                    yield Mist.exec_build_model_pure(read app_c, req.model_id)
+                }
+                with builder = try b_res {
+                    with mdl = try Mist.sdf_compile_model(read builder) {
+                        return Mist.finish_model_io(read req, read mdl)
+                    } close Mist.sdf_free_model(take mdl)
+                } close Mist.free_sdf_builder(take builder)
             }
             return ok(2)
         } close Mist.free_world(take world_c)
