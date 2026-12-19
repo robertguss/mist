@@ -1,0 +1,188 @@
+module Main
+
+import std.Cli
+import std.Crypto
+import std.Fmt
+
+pub const MIST_VERSION: Slice(static) = str_slice("0.1.0-dev")
+pub const FIXED_TICK_HZ: Int = 60
+
+pub fn version_banner() -> Result(Bytes, FmtError) {
+    with var out = try map_err(buf_new(32), |_| => FmtError.Oom) {
+        try Fmt.append_slice(inout out, str_slice("mist "))
+        try Fmt.append_slice(inout out, MIST_VERSION)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => FmtError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => FmtError.Oom)
+    } close buf_free(take out)
+}
+
+pub fn checkpoint_sha256_hex[r](payload: Slice(r)) -> Result(Bytes, CryptoError) {
+    return Crypto.sha256_hex(payload)
+}
+
+fn write_checked(msg: read Bytes) -> Bool with Stdio {
+    let n = stdio_write(read msg)
+    return n >= 0
+}
+
+fn dispatch_args(argv: read List(Bytes)) -> Result(Int, CliError) with Stdio {
+    with var val_opts = try map_err(list_new(Bytes, 2), |_| => CliError.Oom) {
+        if Cli.positional_count_with(read argv, read val_opts) == 0 {
+            match version_banner() {
+                ok(banner) => {
+                    if not write_checked(read banner) {
+                        return ok(1)
+                    }
+                    if not write_checked("usage: mist <version>") {
+                        return ok(1)
+                    }
+                    return ok(0)
+                }
+                err(_) => {
+                    _ = stdio_write_err("mist: out of memory")
+                    return ok(1)
+                }
+            }
+        }
+        let cmd = try Cli.positional_at_with(read argv, read val_opts, 0)
+        if bytes_eq(read cmd, "version") {
+            match version_banner() {
+                ok(banner) => {
+                    if not write_checked(read banner) {
+                        return ok(1)
+                    }
+                    return ok(0)
+                }
+                err(_) => {
+                    _ = stdio_write_err("mist: out of memory")
+                    return ok(1)
+                }
+            }
+        }
+        _ = stdio_write_err("mist: unknown command")
+        return ok(2)
+    } close list_free(take val_opts)
+}
+
+fn dispatch() -> Result(Int, CliError) with Env, Stdio {
+    with var argv = try Cli.collect_args() {
+        return dispatch_args(read argv)
+    } close list_free(take argv)
+}
+
+fn main() -> Int {
+    handle Env with OsEnv {
+        handle Stdio with OsStdio {
+            match dispatch() {
+                ok(code) => {
+                    return code
+                }
+                err(_) => {
+                    _ = stdio_write_err("mist: failed to read CLI arguments")
+                    return 1
+                }
+            }
+        }
+    }
+}
+
+test "version_banner matches canonical MIST_VERSION" {
+    expect_eq(FIXED_TICK_HZ, 60)
+    match version_banner() {
+        ok(banner) => {
+            expect(bytes_eq(read banner, "mist 0.1.0-dev"))
+        }
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read FmtError.Oom))
+        }
+    }
+}
+
+test "dispatch_args handles version and rejects unknown command" {
+    handle Stdio with MockStdio {
+        match list_new(Bytes, 2) {
+            ok(a_init) => {
+                with var argv = a_init {
+                    match list_push(inout argv, "version") {
+                        ok(_) => {
+                            match dispatch_args(read argv) {
+                                ok(rc) => {
+                                    expect(rc == 0 or (sim_is_active() and rc == 1))
+                                }
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read CliError.Oom))
+                                }
+                            }
+                        }
+                        err(code) => {
+                            expect(sim_is_active())
+                            expect_eq(code, 2)
+                        }
+                    }
+                } close list_free(take argv)
+            }
+            err(code) => {
+                expect(sim_is_active())
+                expect_eq(code, 2)
+            }
+        }
+        match list_new(Bytes, 2) {
+            ok(b_init) => {
+                with var bad = b_init {
+                    match list_push(inout bad, "bogus") {
+                        ok(_) => {
+                            match dispatch_args(read bad) {
+                                ok(rc) => {
+                                    expect_eq(rc, 2)
+                                }
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read CliError.Oom))
+                                }
+                            }
+                        }
+                        err(code) => {
+                            expect(sim_is_active())
+                            expect_eq(code, 2)
+                        }
+                    }
+                } close list_free(take bad)
+            }
+            err(code) => {
+                expect(sim_is_active())
+                expect_eq(code, 2)
+            }
+        }
+    }
+}
+
+test "checkpoint_sha256_hex accepts runtime ByteBuf slices and matches SHA-256 test vector" {
+    match buf_new(16) {
+        ok(b_init) => {
+            with var b = b_init {
+                try buf_append_slice(inout b, str_slice("abc"))
+                let sl = try buf_slice(read b, 0, buf_len(read b))
+                match checkpoint_sha256_hex(sl) {
+                    ok(hex) => {
+                        expect(
+                            bytes_eq(
+                                read hex,
+                                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                            )
+                        )
+                    }
+                    err(e) => {
+                        expect(sim_is_active())
+                        expect(Eq.eq(read e, read CryptoError.Oom))
+                    }
+                }
+            } close buf_free(take b)
+        }
+        err(code) => {
+            expect(sim_is_active())
+            expect_eq(code, 2)
+        }
+    }
+}
