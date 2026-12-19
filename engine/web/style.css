@@ -340,6 +340,8 @@ html, body {
 
 .scrubber {
   flex: 1;
+  min-width: 0;
+  width: 100%;
   accent-color: var(--accent);
   cursor: pointer;
 }
@@ -551,13 +553,13 @@ html, body {
 }
 
 .pin-card {
-  padding: 12px;
+  padding: 10px 12px;
   background: var(--surface-solid);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .pin-card-head {
@@ -737,7 +739,7 @@ html, body {
     display: flex;
   }
 
-  .kbd-hint, .scene-name, .divider, .metric-mode {
+  .kbd-hint, .scene-name, .divider, .metric-mode, .metric-digest {
     display: none;
   }
 
@@ -746,23 +748,46 @@ html, body {
     gap: 6px;
   }
 
-  .hud-center {
+  .hud-left, .hud-center, .hud-right {
     gap: 6px;
+    min-width: 0;
+  }
+
+  .status-pill {
+    padding: 3px 7px;
+    font-size: 11px;
+    white-space: nowrap;
   }
 
   .metric {
     padding: 2px 6px;
+    white-space: nowrap;
   }
 
   .btn {
-    padding: 6px 9px;
+    padding: 5px 8px;
     font-size: 12px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .playback-dock {
     width: calc(100vw - 20px);
     padding: 8px 10px;
     gap: 8px;
+  }
+
+  .playback-buttons {
+    gap: 4px;
+  }
+
+  .scrubber-wrap {
+    gap: 6px;
+  }
+
+  .scrubber-meta {
+    font-size: 11px;
+    flex-shrink: 0;
   }
 
   .pin-banner {
