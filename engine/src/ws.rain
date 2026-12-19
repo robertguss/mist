@@ -1,0 +1,555 @@
+module Ws
+
+import std.Base64
+import std.Crypto
+import std.Fmt
+import std.Str
+
+pub const WS_GUID: Slice(static) = str_slice("258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+pub const WS_OP_CONT: Int = 0
+pub const WS_OP_TEXT: Int = 1
+pub const WS_OP_BIN: Int = 2
+pub const WS_OP_CLOSE: Int = 8
+pub const WS_OP_PING: Int = 9
+pub const WS_OP_PONG: Int = 10
+pub const MAX_WS_CLIENT_PAYLOAD: Int = 65536
+pub const INPUT_WIRE_MAGIC: Int = 1230262349
+pub const INPUT_WIRE_SIZE: Int = 16
+pub const INPUT_FLAG_FOCUS_LOST: Int = 1
+const MASK32: Int = 4294967295
+
+derive(Eq)
+pub enum WsError {
+    Oom,
+    Incomplete,
+    InvalidFrame,
+    UnmaskedClient,
+    PayloadTooLarge,
+    InvalidInputWire
+}
+
+pub wire(le) struct InputWire {
+    magic: u32,
+    seq: u32,
+    move_x_q: i16,
+    move_z_q: i16,
+    buttons: u16,
+    flags: u16
+}
+
+pub struct WsDecodedFrame {
+    opcode: Int,
+    fin: Bool,
+    consumed: Int,
+    payload: Bytes
+}
+
+fn rotl32(x: Int, n: Int) -> Int {
+    let u = x & MASK32
+    let l = (u << n) & MASK32
+    let r = u >> (32 -% n)
+    return (l | r) & MASK32
+}
+
+fn push_be32(out: inout ByteBuf, v: Int) -> Result(Unit, WsError) {
+    try map_err(buf_push_byte(inout out, (v >> 24) & 255), |_| => WsError.Oom)
+    try map_err(buf_push_byte(inout out, (v >> 16) & 255), |_| => WsError.Oom)
+    try map_err(buf_push_byte(inout out, (v >> 8) & 255), |_| => WsError.Oom)
+    return map_err(buf_push_byte(inout out, v & 255), |_| => WsError.Oom)
+}
+
+pub fn sha1_digest[r](data: Slice(r)) -> Result(Bytes, WsError) {
+    let n = slice_len(data)
+    let bit_len = n *% 8
+    var pad_len = n +% 1 +% 8
+    let rem = pad_len & 63
+    if rem != 0 {
+        pad_len = pad_len +% (64 -% rem)
+    }
+    with var padded = try map_err(buf_new(pad_len), |_| => WsError.Oom) {
+        try map_err(buf_append_slice(inout padded, data), |_| => WsError.Oom)
+        try map_err(buf_push_byte(inout padded, 128), |_| => WsError.Oom)
+        let zero_cnt = pad_len -% 8 -% (n +% 1)
+        for z in 0 .. zero_cnt {
+            try map_err(buf_push_byte(inout padded, 0), |_| => WsError.Oom)
+        }
+        try push_be32(inout padded, (bit_len >> 32) & MASK32)
+        try push_be32(inout padded, bit_len & MASK32)
+        let psl = try map_err(buf_slice(read padded, 0, buf_len(read padded)), |_| => WsError.Oom)
+        var h0 = 1732584193
+        var h1 = 4023233417
+        var h2 = 2562383102
+        var h3 = 271733878
+        var h4 = 3285377520
+        with var w = try map_err(list_new(Int, 80), |_| => WsError.Oom) {
+            for k in 0 .. 80 {
+                _ = try map_err(list_push(inout w, 0), |_| => WsError.Oom)
+            }
+            var off = 0
+            while off < pad_len {
+                for i in 0 .. 16 {
+                    let b0 = unwrap_or(slice_byte_at(psl, off +% (i *% 4)), 0)
+                    let b1 = unwrap_or(slice_byte_at(psl, off +% (i *% 4) +% 1), 0)
+                    let b2 = unwrap_or(slice_byte_at(psl, off +% (i *% 4) +% 2), 0)
+                    let b3 = unwrap_or(slice_byte_at(psl, off +% (i *% 4) +% 3), 0)
+                    let word = ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) & MASK32
+                    try map_err(list_set(inout w, i, word), |_| => WsError.Oom)
+                }
+                for i in 16 .. 80 {
+                    let w3 = unwrap_or(list_get(read w, i -% 3), 0)
+                    let w8 = unwrap_or(list_get(read w, i -% 8), 0)
+                    let w14 = unwrap_or(list_get(read w, i -% 14), 0)
+                    let w16 = unwrap_or(list_get(read w, i -% 16), 0)
+                    let val = rotl32(w3 ^ w8 ^ w14 ^ w16, 1)
+                    try map_err(list_set(inout w, i, val), |_| => WsError.Oom)
+                }
+                var a = h0
+                var b = h1
+                var c = h2
+                var d = h3
+                var e = h4
+                for i in 0 .. 80 {
+                    var f = 0
+                    var k = 0
+                    if i < 20 {
+                        f = ((b & c) | (((b ^ MASK32) & MASK32) & d)) & MASK32
+                        k = 1518500249
+                    } else if i < 40 {
+                        f = (b ^ c ^ d) & MASK32
+                        k = 1859775393
+                    } else if i < 60 {
+                        f = ((b & c) | (b & d) | (c & d)) & MASK32
+                        k = 2400959708
+                    } else {
+                        f = (b ^ c ^ d) & MASK32
+                        k = 3395469782
+                    }
+                    let wi = unwrap_or(list_get(read w, i), 0)
+                    let tmp = (rotl32(a, 5) +% f +% e +% k +% wi) & MASK32
+                    e = d
+                    d = c
+                    c = rotl32(b, 30)
+                    b = a
+                    a = tmp
+                }
+                h0 = (h0 +% a) & MASK32
+                h1 = (h1 +% b) & MASK32
+                h2 = (h2 +% c) & MASK32
+                h3 = (h3 +% d) & MASK32
+                h4 = (h4 +% e) & MASK32
+                off = off +% 64
+            }
+        } close list_free(take w)
+        with var out = try map_err(buf_new(20), |_| => WsError.Oom) {
+            try push_be32(inout out, h0)
+            try push_be32(inout out, h1)
+            try push_be32(inout out, h2)
+            try push_be32(inout out, h3)
+            try push_be32(inout out, h4)
+            let osl = try map_err(buf_slice(read out, 0, 20), |_| => WsError.Oom)
+            return map_err(bytes_from_slice(osl), |_| => WsError.Oom)
+        } close buf_free(take out)
+    } close buf_free(take padded)
+}
+
+pub fn compute_accept_key[r](client_key: Slice(r)) -> Result(Bytes, WsError) {
+    with var joined = try map_err(buf_new(slice_len(client_key) +% 40), |_| => WsError.Oom) {
+        try map_err(buf_append_slice(inout joined, client_key), |_| => WsError.Oom)
+        try map_err(buf_append_slice(inout joined, WS_GUID), |_| => WsError.Oom)
+        let jsl = try map_err(buf_slice(read joined, 0, buf_len(read joined)), |_| => WsError.Oom)
+        let dig = try sha1_digest(jsl)
+        let dsl = try map_err(bytes_slice(read dig, 0, bytes_len(read dig)), |_| => WsError.Oom)
+        with var b64 = try map_err(buf_new(32), |_| => WsError.Oom) {
+            _ = try map_err(Base64.encode(dsl, inout b64), |_| => WsError.Oom)
+            let bsl = try map_err(buf_slice(read b64, 0, buf_len(read b64)), |_| => WsError.Oom)
+            return map_err(bytes_from_slice(bsl), |_| => WsError.Oom)
+        } close buf_free(take b64)
+    } close buf_free(take joined)
+}
+
+fn ascii_lower(b: Int) -> Int {
+    if b >= 65 and b <= 90 {
+        return b +% 32
+    }
+    return b
+}
+
+pub fn slice_eq_ascii_ci[r, s](a: Slice(r), b: Slice(s)) -> Bool {
+    let la = slice_len(a)
+    let lb = slice_len(b)
+    if la != lb {
+        return false
+    }
+    for i in 0 .. la {
+        let ca = ascii_lower(unwrap_or(slice_byte_at(a, i), 0))
+        let cb = ascii_lower(unwrap_or(slice_byte_at(b, i), 0))
+        if ca != cb {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn header_contains_token_ci[r, s](header_val: Slice(r), token: Slice(s)) -> Bool {
+    let n = slice_len(header_val)
+    let tlen = slice_len(token)
+    if tlen == 0 {
+        return false
+    }
+    var i = 0
+    while i < n {
+        while i < n {
+            let c = unwrap_or(slice_byte_at(header_val, i), 0)
+            if c == 32 or c == 9 or c == 44 {
+                i = i +% 1
+            } else {
+                break
+            }
+        }
+        let start = i
+        while i < n {
+            let c = unwrap_or(slice_byte_at(header_val, i), 0)
+            if c == 44 {
+                break
+            }
+            i = i +% 1
+        }
+        var end = i
+        while end > start {
+            let c = unwrap_or(slice_byte_at(header_val, end -% 1), 0)
+            if c == 32 or c == 9 {
+                end = end -% 1
+            } else {
+                break
+            }
+        }
+        if (end -% start) == tlen {
+            var matched = true
+            for k in 0 .. tlen {
+                let ca = ascii_lower(unwrap_or(slice_byte_at(header_val, start +% k), 0))
+                let cb = ascii_lower(unwrap_or(slice_byte_at(token, k), 0))
+                if ca != cb {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+pub fn write_handshake_101(out: inout ByteBuf, accept_key: read Bytes) -> Result(Unit, WsError) {
+    try map_err(buf_append_slice(inout out, str_slice("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")), |_| => WsError.Oom)
+    try map_err(buf_append_bytes(inout out, read accept_key), |_| => WsError.Oom)
+    return map_err(buf_append_slice(inout out, str_slice("\r\n\r\n")), |_| => WsError.Oom)
+}
+
+pub fn encode_server_frame(opcode: Int, payload: read Bytes, out: inout ByteBuf) -> Result(Unit, WsError) {
+    let plen = bytes_len(read payload)
+    try map_err(buf_push_byte(inout out, 128 | (opcode & 15)), |_| => WsError.Oom)
+    if plen < 126 {
+        try map_err(buf_push_byte(inout out, plen & 127), |_| => WsError.Oom)
+    } else if plen <= 65535 {
+        try map_err(buf_push_byte(inout out, 126), |_| => WsError.Oom)
+        try map_err(buf_push_byte(inout out, (plen >> 8) & 255), |_| => WsError.Oom)
+        try map_err(buf_push_byte(inout out, plen & 255), |_| => WsError.Oom)
+    } else {
+        try map_err(buf_push_byte(inout out, 127), |_| => WsError.Oom)
+        try push_be32(inout out, (plen >> 32) & MASK32)
+        try push_be32(inout out, plen & MASK32)
+    }
+    return map_err(buf_append_bytes(inout out, read payload), |_| => WsError.Oom)
+}
+
+pub fn decode_client_frame(buf: read ByteBuf, max_payload: Int) -> Result(WsDecodedFrame, WsError) {
+    let total = buf_len(read buf)
+    if total < 2 {
+        return err(WsError.Incomplete)
+    }
+    let sl = try map_err(buf_slice(read buf, 0, total), |_| => WsError.Oom)
+    let b0 = unwrap_or(slice_byte_at(sl, 0), 0)
+    let b1 = unwrap_or(slice_byte_at(sl, 1), 0)
+    let fin = (b0 & 128) != 0
+    let rsv = b0 & 112
+    let opcode = b0 & 15
+    if rsv != 0 {
+        return err(WsError.InvalidFrame)
+    }
+    if (b1 & 128) == 0 {
+        return err(WsError.UnmaskedClient)
+    }
+    var plen = b1 & 127
+    var hdr_len = 2
+    if plen == 126 {
+        if total < 4 {
+            return err(WsError.Incomplete)
+        }
+        let l0 = unwrap_or(slice_byte_at(sl, 2), 0)
+        let l1 = unwrap_or(slice_byte_at(sl, 3), 0)
+        plen = (l0 << 8) | l1
+        hdr_len = 4
+    } else if plen == 127 {
+        if total < 10 {
+            return err(WsError.Incomplete)
+        }
+        let hi0 = unwrap_or(slice_byte_at(sl, 2), 0)
+        let hi1 = unwrap_or(slice_byte_at(sl, 3), 0)
+        let hi2 = unwrap_or(slice_byte_at(sl, 4), 0)
+        let hi3 = unwrap_or(slice_byte_at(sl, 5), 0)
+        if (hi0 | hi1 | hi2 | hi3) != 0 {
+            return err(WsError.PayloadTooLarge)
+        }
+        let lo0 = unwrap_or(slice_byte_at(sl, 6), 0)
+        let lo1 = unwrap_or(slice_byte_at(sl, 7), 0)
+        let lo2 = unwrap_or(slice_byte_at(sl, 8), 0)
+        let lo3 = unwrap_or(slice_byte_at(sl, 9), 0)
+        plen = ((lo0 << 24) | (lo1 << 16) | (lo2 << 8) | lo3) & MASK32
+        hdr_len = 10
+    }
+    if opcode >= 8 and (not fin or plen > 125) {
+        return err(WsError.InvalidFrame)
+    }
+    if plen < 0 or plen > max_payload {
+        return err(WsError.PayloadTooLarge)
+    }
+    let frame_len = hdr_len +% 4 +% plen
+    if total < frame_len {
+        return err(WsError.Incomplete)
+    }
+    let m0 = unwrap_or(slice_byte_at(sl, hdr_len), 0)
+    let m1 = unwrap_or(slice_byte_at(sl, hdr_len +% 1), 0)
+    let m2 = unwrap_or(slice_byte_at(sl, hdr_len +% 2), 0)
+    let m3 = unwrap_or(slice_byte_at(sl, hdr_len +% 3), 0)
+    let p_off = hdr_len +% 4
+    with var out = try map_err(buf_new(plen +% 1), |_| => WsError.Oom) {
+        for i in 0 .. plen {
+            let raw_b = unwrap_or(slice_byte_at(sl, p_off +% i), 0)
+            let k = i & 3
+            var mb = m0
+            if k == 1 {
+                mb = m1
+            } else if k == 2 {
+                mb = m2
+            } else if k == 3 {
+                mb = m3
+            }
+            try map_err(buf_push_byte(inout out, (raw_b ^ mb) & 255), |_| => WsError.Oom)
+        }
+        let osl = try map_err(buf_slice(read out, 0, plen), |_| => WsError.Oom)
+        let payload = try map_err(bytes_from_slice(osl), |_| => WsError.Oom)
+        return ok(WsDecodedFrame { opcode: opcode, fin: fin, consumed: frame_len, payload: payload })
+    } close buf_free(take out)
+}
+
+pub fn encode_input_wire(seq: Int, move_x_q: Int, move_z_q: Int, buttons: Int, flags: Int) -> Result(Bytes, WsError) {
+    if seq < 0 or seq > MASK32 or buttons < 0 or buttons > 65535 or flags < 0 or flags > 65535 {
+        return err(WsError.InvalidInputWire)
+    }
+    var mx = move_x_q
+    if mx < -1000 {
+        mx = -1000
+    }
+    if mx > 1000 {
+        mx = 1000
+    }
+    var mz = move_z_q
+    if mz < -1000 {
+        mz = -1000
+    }
+    if mz > 1000 {
+        mz = 1000
+    }
+    let w = InputWire { magic: INPUT_WIRE_MAGIC, seq: seq, move_x_q: mx, move_z_q: mz, buttons: buttons, flags: flags }
+    with var b = try map_err(buf_new(INPUT_WIRE_SIZE), |_| => WsError.Oom) {
+        try map_err(wire_append(inout b, w), |_| => WsError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, INPUT_WIRE_SIZE), |_| => WsError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => WsError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn decode_input_wire(raw: read Bytes) -> Result(InputWire, WsError) {
+    if bytes_len(read raw) != INPUT_WIRE_SIZE {
+        return err(WsError.InvalidInputWire)
+    }
+    let sl = try map_err(bytes_slice(read raw, 0, INPUT_WIRE_SIZE), |_| => WsError.Oom)
+    if slice_len(sl) < INPUT_WIRE_SIZE {
+        return err(WsError.InvalidInputWire)
+    }
+    let v = wire_view(InputWire, sl)
+    let magic_v = v.magic
+    let seq_v = v.seq
+    let flags_v = v.flags
+    if magic_v != INPUT_WIRE_MAGIC {
+        return err(WsError.InvalidInputWire)
+    }
+    var mx = v.move_x_q
+    var mz = v.move_z_q
+    var btns = v.buttons
+    if (flags_v & INPUT_FLAG_FOCUS_LOST) != 0 {
+        mx = 0
+        mz = 0
+        btns = 0
+    } else {
+        if mx < -1000 {
+            mx = -1000
+        }
+        if mx > 1000 {
+            mx = 1000
+        }
+        if mz < -1000 {
+            mz = -1000
+        }
+        if mz > 1000 {
+            mz = 1000
+        }
+    }
+    if seq_v < 0 or seq_v > MASK32 or btns < 0 or btns > 65535 or flags_v < 0 or flags_v > 65535 {
+        return err(WsError.InvalidInputWire)
+    }
+    return ok(InputWire { magic: INPUT_WIRE_MAGIC, seq: seq_v, move_x_q: mx, move_z_q: mz, buttons: btns, flags: flags_v })
+}
+
+test "ws sha1 rfc6455 accept key comma connection and frame codec" {
+    match sha1_digest(str_slice("abc")) {
+        err(e) => {
+            expect(Eq.eq(read e, read WsError.Oom))
+        }
+        ok(d) => {
+            match bytes_slice(read d, 0, bytes_len(read d)) {
+                err(_) => {
+                    expect(sim_is_active())
+                }
+                ok(sl) => {
+                    match Crypto.hex_encode(sl) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(hx) => {
+                            expect(bytes_eq(read hx, "a9993e364706816aba3e25717850c26c9cd0d89d"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match compute_accept_key(str_slice("dGhlIHNhbXBsZSBub25jZQ==")) {
+        err(e) => {
+            expect(Eq.eq(read e, read WsError.Oom))
+        }
+        ok(acc) => {
+            expect(bytes_eq(read acc, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+        }
+    }
+    expect(header_contains_token_ci(str_slice("keep-alive, Upgrade"), str_slice("upgrade")))
+    expect(header_contains_token_ci(str_slice("UPGRADE"), str_slice("upgrade")))
+    expect(not header_contains_token_ci(str_slice("keep-alive"), str_slice("upgrade")))
+    match encode_input_wire(7, 1000, -500, 1, 0) {
+        err(e) => {
+            expect(Eq.eq(read e, read WsError.Oom))
+        }
+        ok(iw) => {
+            expect_eq(bytes_len(read iw), 16)
+            match decode_input_wire(read iw) {
+                err(e) => {
+                    expect(Eq.eq(read e, read WsError.Oom))
+                }
+                ok(dec) => {
+                    expect_eq(dec.seq, 7)
+                    expect_eq(dec.move_x_q, 1000)
+                    expect_eq(dec.move_z_q, -500)
+                    expect_eq(dec.buttons, 1)
+                }
+            }
+            match buf_new(64) {
+                err(_) => {
+                    expect(sim_is_active())
+                }
+                ok(f0) => {
+                    with var frame = f0 {
+                        let m0 = 55
+                        let m1 = 162
+                        let m2 = 24
+                        let m3 = 199
+                        if is_ok(buf_push_byte(inout frame, 130)) and is_ok(buf_push_byte(inout frame, 128 | 16)) and is_ok(buf_push_byte(inout frame, m0)) and is_ok(buf_push_byte(inout frame, m1)) and is_ok(buf_push_byte(inout frame, m2)) and is_ok(buf_push_byte(inout frame, m3)) {
+                            var pushed_ok = true
+                            match bytes_slice(read iw, 0, 16) {
+                                err(_) => {
+                                    pushed_ok = false
+                                }
+                                ok(isl) => {
+                                    for i in 0 .. 16 {
+                                        let rb = unwrap_or(slice_byte_at(isl, i), 0)
+                                        let k = i & 3
+                                        var mb = m0
+                                        if k == 1 {
+                                            mb = m1
+                                        } else if k == 2 {
+                                            mb = m2
+                                        } else if k == 3 {
+                                            mb = m3
+                                        }
+                                        if not is_ok(buf_push_byte(inout frame, (rb ^ mb) & 255)) {
+                                            pushed_ok = false
+                                        }
+                                    }
+                                }
+                            }
+                            if pushed_ok {
+                                match decode_client_frame(read frame, MAX_WS_CLIENT_PAYLOAD) {
+                                    err(e) => {
+                                        expect(Eq.eq(read e, read WsError.Oom))
+                                    }
+                                    ok(df) => {
+                                        expect_eq(df.opcode, WS_OP_BIN)
+                                        expect(df.fin)
+                                        expect_eq(df.consumed, 22)
+                                        expect(bytes_eq(read df.payload, read iw))
+                                    }
+                                }
+                            }
+                        }
+                    } close buf_free(take frame)
+                }
+            }
+        }
+    }
+    match buf_new(16) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(u0) => {
+            with var unmasked = u0 {
+                if is_ok(buf_push_byte(inout unmasked, 130)) and is_ok(buf_push_byte(inout unmasked, 1)) and is_ok(buf_push_byte(inout unmasked, 65)) {
+                    match decode_client_frame(read unmasked, MAX_WS_CLIENT_PAYLOAD) {
+                        err(e) => {
+                            expect(Eq.eq(read e, read WsError.UnmaskedClient) or Eq.eq(read e, read WsError.Oom))
+                        }
+                        ok(_) => {
+                            expect(false)
+                        }
+                    }
+                }
+            } close buf_free(take unmasked)
+        }
+    }
+    match encode_input_wire(9, 1000, 1000, 3, INPUT_FLAG_FOCUS_LOST) {
+        err(e) => {
+            expect(Eq.eq(read e, read WsError.Oom))
+        }
+        ok(fl) => {
+            match decode_input_wire(read fl) {
+                err(e) => {
+                    expect(Eq.eq(read e, read WsError.Oom))
+                }
+                ok(dec) => {
+                    expect_eq(dec.move_x_q, 0)
+                    expect_eq(dec.move_z_q, 0)
+                    expect_eq(dec.buttons, 0)
+                }
+            }
+        }
+    }
+}
