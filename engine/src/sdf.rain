@@ -1,0 +1,1587 @@
+module Sdf
+
+import Geometry
+import std.Crypto
+import std.Fmt
+import std.Math
+import std.Sort
+
+pub const MAX_SDF_NODES: Int = 2048
+pub const MAX_SDF_DEPTH: Int = 64
+pub const MAX_PARTS: Int = 512
+pub const MAX_GROUPS: Int = 64
+pub const MAX_SOCKETS: Int = 64
+pub const SEAM_TIE_EPS: Float64 = 1.0e-4
+pub const OP_SPHERE: Int = 1
+pub const OP_ROUNDED_BOX: Int = 2
+pub const OP_CAPSULE: Int = 3
+pub const OP_CYLINDER: Int = 4
+pub const OP_CONE: Int = 5
+pub const OP_TORUS: Int = 6
+pub const OP_UNION: Int = 10
+pub const OP_SMOOTH_UNION: Int = 11
+pub const OP_SUBTRACT: Int = 12
+pub const OP_SMOOTH_SUBTRACT: Int = 13
+pub const OP_INTERSECT: Int = 14
+pub const OP_TRANSLATE: Int = 20
+pub const OP_ROTATE: Int = 21
+pub const OP_UNIFORM_SCALE: Int = 22
+pub const OP_REFLECT_X: Int = 23
+pub const OP_REFLECT_Y: Int = 24
+pub const OP_REFLECT_Z: Int = 25
+
+derive(Eq)
+pub enum SdfError {
+    Oom,
+    CycleDetected,
+    DepthExceeded,
+    NodeBudgetExceeded,
+    DuplicatePartPath,
+    DuplicateSocket,
+    UnknownHandle,
+    UnknownSocket,
+    InvalidDimension,
+    NonFinite,
+    EmptyModel
+}
+
+derive(Eq)
+pub value struct SdfMaterial {
+    r: Float64,
+    g: Float64,
+    b: Float64,
+    roughness: Float64,
+    metallic: Float64,
+    emissive: Float64,
+    flat_shaded: Bool
+}
+
+derive(Eq)
+pub value struct SdfNode {
+    op: Int,
+    left: Int,
+    right: Int,
+    part_id: u16,
+    part_rank: u16,
+    p0: Float64,
+    p1: Float64,
+    p2: Float64,
+    p3: Float64,
+    v0: Vec3,
+    rot: Quat,
+    mat: SdfMaterial,
+    outer_aabb: Aabb,
+    layout_box: Aabb
+}
+
+pub struct SdfPartMeta {
+    part_id: u16,
+    part_rank: u16,
+    group_id: u16,
+    required_visible: Bool,
+    path: Bytes,
+    outer_aabb: Aabb,
+    layout_box: Aabb
+}
+
+pub struct SdfSocket {
+    name: Bytes,
+    parent_group_id: u16,
+    pos: Vec3,
+    rot: Quat
+}
+
+pub struct SdfRigidGroup {
+    group_id: u16,
+    parent_group_id: Int,
+    name: Bytes,
+    attach_socket: Bytes,
+    offset: Vec3,
+    rot: Quat,
+    root_node: Int,
+    outer_aabb: Aabb
+}
+
+derive(Eq)
+pub value struct RigidPose {
+    pos: Vec3,
+    rot: Quat
+}
+
+derive(Eq)
+pub value struct SdfSample {
+    dist: Float64,
+    part_id: u16,
+    part_rank: u16,
+    seam_runner_up: u16,
+    mat: SdfMaterial
+}
+
+pub linear struct SdfBuilder {
+    nodes: List(SdfNode),
+    parts: List(SdfPartMeta),
+    sockets: List(SdfSocket),
+    groups: List(SdfRigidGroup),
+    current_group: Int
+}
+
+pub linear struct SdfModel {
+    nodes: List(SdfNode),
+    parts: List(SdfPartMeta),
+    sockets: List(SdfSocket),
+    groups: List(SdfRigidGroup),
+    recipe_sha256: Bytes
+}
+
+struct PartRankEntry {
+    part_id: Int,
+    path: Bytes
+}
+
+pub fn default_material() -> SdfMaterial {
+    return SdfMaterial { r: 0.75, g: 0.75, b: 0.78, roughness: 0.6, metallic: 0.0, emissive: 0.0, flat_shaded: false }
+}
+
+pub fn make_material(r: Float64, g: Float64, b: Float64, roughness: Float64, metallic: Float64, emissive: Float64, flat_shaded: Bool) -> Result(SdfMaterial, SdfError) {
+    let cr = try map_err(Geometry.check_finite(r), |_| => SdfError.NonFinite)
+    let cg = try map_err(Geometry.check_finite(g), |_| => SdfError.NonFinite)
+    let cb = try map_err(Geometry.check_finite(b), |_| => SdfError.NonFinite)
+    let ro = try map_err(Geometry.check_finite(roughness), |_| => SdfError.NonFinite)
+    let me = try map_err(Geometry.check_finite(metallic), |_| => SdfError.NonFinite)
+    let em = try map_err(Geometry.check_finite(emissive), |_| => SdfError.NonFinite)
+    return ok(SdfMaterial { r: Math.clamp(cr, 0.0, 1.0), g: Math.clamp(cg, 0.0, 1.0), b: Math.clamp(cb, 0.0, 1.0), roughness: Math.clamp(ro, 0.0, 1.0), metallic: Math.clamp(me, 0.0, 1.0), emissive: Math.clamp(em, 0.0, 4.0), flat_shaded: flat_shaded })
+}
+
+fn mat_lerp(a: SdfMaterial, b: SdfMaterial, t: Float64, flat: Bool) -> SdfMaterial {
+    return SdfMaterial { r: Geometry.canon_f64(Math.lerp(a.r, b.r, t)), g: Geometry.canon_f64(Math.lerp(a.g, b.g, t)), b: Geometry.canon_f64(Math.lerp(a.b, b.b, t)), roughness: Geometry.canon_f64(Math.lerp(a.roughness, b.roughness, t)), metallic: Geometry.canon_f64(Math.lerp(a.metallic, b.metallic, t)), emissive: Geometry.canon_f64(Math.lerp(a.emissive, b.emissive, t)), flat_shaded: flat }
+}
+
+fn zero_aabb() -> Aabb {
+    return Aabb { min: Geometry.vec3_zero(), max: Geometry.vec3_zero() }
+}
+
+pub fn new_builder() -> Result(SdfBuilder, SdfError) {
+    match list_new(SdfNode, 32) {
+        err(_) => {
+            return err(SdfError.Oom)
+        }
+        ok(nodes) => {
+            match list_new(SdfPartMeta, 16) {
+                err(_) => {
+                    list_free(take nodes)
+                    return err(SdfError.Oom)
+                }
+                ok(p0) => {
+                    var parts = p0
+                    let unnamed = SdfPartMeta { part_id: 0, part_rank: 0, group_id: 0, required_visible: false, path: "", outer_aabb: zero_aabb(), layout_box: zero_aabb() }
+                    match list_push(inout parts, unnamed) {
+                        err(_) => {
+                            list_free(take parts)
+                            list_free(take nodes)
+                            return err(SdfError.Oom)
+                        }
+                        ok(_) => {
+                        }
+                    }
+                    match list_new(SdfSocket, 8) {
+                        err(_) => {
+                            list_free(take parts)
+                            list_free(take nodes)
+                            return err(SdfError.Oom)
+                        }
+                        ok(sockets) => {
+                            match list_new(SdfRigidGroup, 8) {
+                                err(_) => {
+                                    list_free(take sockets)
+                                    list_free(take parts)
+                                    list_free(take nodes)
+                                    return err(SdfError.Oom)
+                                }
+                                ok(groups) => {
+                                    return ok(SdfBuilder { nodes: nodes, parts: parts, sockets: sockets, groups: groups, current_group: 0 })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn free_builder(b: take SdfBuilder) -> Unit {
+    let SdfBuilder { nodes: ns, parts: ps, sockets: ss, groups: gs, current_group: _ } = b
+    list_free(take gs)
+    list_free(take ss)
+    list_free(take ps)
+    list_free(take ns)
+}
+
+pub fn free_model(m: take SdfModel) -> Unit {
+    let SdfModel { nodes: ns, parts: ps, sockets: ss, groups: gs, recipe_sha256: _ } = m
+    list_free(take gs)
+    list_free(take ss)
+    list_free(take ps)
+    list_free(take ns)
+}
+
+pub fn begin_group(b: inout SdfBuilder, name: read Bytes, parent_group_id: Int, attach_socket: read Bytes, offset: Vec3, rot: Quat) -> Result(Int, SdfError) {
+    let off = try map_err(Geometry.vec3_check_finite(offset), |_| => SdfError.NonFinite)
+    let r = try map_err(Geometry.quat_check_finite(rot), |_| => SdfError.NonFinite)
+    let gid = list_len(read b.groups)
+    if gid < 0 or gid >= MAX_GROUPS or bytes_len(read name) == 0 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    if parent_group_id < -1 or parent_group_id >= gid {
+        return err(SdfError.UnknownHandle)
+    }
+    for i in 0 .. gid {
+        let prev = try map_err(list_get(read b.groups, i), |_| => SdfError.Oom)
+        if bytes_eq(read prev.name, read name) {
+            return err(SdfError.DuplicatePartPath)
+        }
+    }
+    let ncopy = try map_err(bytes_clone(read name), |_| => SdfError.Oom)
+    let scopy = try map_err(bytes_clone(read attach_socket), |_| => SdfError.Oom)
+    let grp = SdfRigidGroup { group_id: gid, parent_group_id: parent_group_id, name: ncopy, attach_socket: scopy, offset: off, rot: Geometry.quat_norm(r), root_node: -1, outer_aabb: zero_aabb() }
+    _ = try map_err(list_push(inout b.groups, grp), |_| => SdfError.Oom)
+    b.current_group = gid
+    return ok(gid)
+}
+
+pub fn set_group_root(b: inout SdfBuilder, group_id: Int, node_handle: Int) -> Result(Unit, SdfError) {
+    if group_id < 0 or group_id >= list_len(read b.groups) {
+        return err(SdfError.UnknownHandle)
+    }
+    if node_handle < 0 or node_handle >= list_len(read b.nodes) {
+        return err(SdfError.UnknownHandle)
+    }
+    let g = try map_err(list_get(read b.groups, group_id), |_| => SdfError.Oom)
+    let nd = try map_err(list_get(read b.nodes, node_handle), |_| => SdfError.Oom)
+    let upd = SdfRigidGroup { group_id: g.group_id, parent_group_id: g.parent_group_id, name: g.name, attach_socket: g.attach_socket, offset: g.offset, rot: g.rot, root_node: node_handle, outer_aabb: nd.outer_aabb }
+    return map_err(list_set(inout b.groups, group_id, upd), |_| => SdfError.Oom)
+}
+
+pub fn add_socket(b: inout SdfBuilder, parent_group_id: Int, name: read Bytes, pos: Vec3, rot: Quat) -> Result(Unit, SdfError) {
+    let p = try map_err(Geometry.vec3_check_finite(pos), |_| => SdfError.NonFinite)
+    let r = try map_err(Geometry.quat_check_finite(rot), |_| => SdfError.NonFinite)
+    if bytes_len(read name) == 0 or parent_group_id < 0 or parent_group_id >= MAX_GROUPS {
+        return err(SdfError.InvalidDimension)
+    }
+    let sc = list_len(read b.sockets)
+    if sc >= MAX_SOCKETS {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    for i in 0 .. sc {
+        let prev = try map_err(list_get(read b.sockets, i), |_| => SdfError.Oom)
+        if bytes_eq(read prev.name, read name) {
+            return err(SdfError.DuplicateSocket)
+        }
+    }
+    let ncopy = try map_err(bytes_clone(read name), |_| => SdfError.Oom)
+    _ = try map_err(list_push(inout b.sockets, SdfSocket { name: ncopy, parent_group_id: parent_group_id, pos: p, rot: Geometry.quat_norm(r) }), |_| => SdfError.Oom)
+    return ok(())
+}
+
+fn find_socket(b: read SdfBuilder, name: read Bytes) -> Result(SdfSocket, SdfError) {
+    let n = list_len(read b.sockets)
+    for i in 0 .. n {
+        let sk = try map_err(list_get(read b.sockets, i), |_| => SdfError.Oom)
+        if bytes_eq(read sk.name, read name) {
+            return ok(sk)
+        }
+    }
+    return err(SdfError.UnknownSocket)
+}
+
+fn register_part(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, outer: Aabb, layout: Aabb) -> Result(Int, SdfError) {
+    if bytes_len(read path) == 0 {
+        return ok(0)
+    }
+    let n = list_len(read b.parts)
+    if n < 0 or n >= MAX_PARTS {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    for i in 1 .. n {
+        let prev = try map_err(list_get(read b.parts, i), |_| => SdfError.Oom)
+        if bytes_eq(read prev.path, read path) {
+            return err(SdfError.DuplicatePartPath)
+        }
+    }
+    var gid = b.current_group
+    if gid < 0 or gid >= MAX_GROUPS {
+        gid = 0
+    }
+    let pcopy = try map_err(bytes_clone(read path), |_| => SdfError.Oom)
+    let pm = SdfPartMeta { part_id: n, part_rank: n, group_id: gid, required_visible: required_visible, path: pcopy, outer_aabb: outer, layout_box: layout }
+    _ = try map_err(list_push(inout b.parts, pm), |_| => SdfError.Oom)
+    return ok(n)
+}
+
+fn push_node(b: inout SdfBuilder, node: SdfNode) -> Result(Int, SdfError) {
+    let idx = list_len(read b.nodes)
+    if idx >= MAX_SDF_NODES {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    _ = try map_err(list_push(inout b.nodes, node), |_| => SdfError.Oom)
+    return ok(idx)
+}
+
+pub fn node_outer_aabb(b: read SdfBuilder, node_id: Int) -> Result(Aabb, SdfError) {
+    let nd = try map_err(list_get(read b.nodes, node_id), |_| => SdfError.UnknownHandle)
+    return ok(nd.outer_aabb)
+}
+
+pub fn node_layout_box(b: read SdfBuilder, node_id: Int) -> Result(Aabb, SdfError) {
+    let nd = try map_err(list_get(read b.nodes, node_id), |_| => SdfError.UnknownHandle)
+    return ok(nd.layout_box)
+}
+
+pub fn set_layout_box(b: inout SdfBuilder, node_id: Int, aabb: Aabb) -> Result(Unit, SdfError) {
+    if not Geometry.aabb_is_valid(aabb) {
+        return err(SdfError.InvalidDimension)
+    }
+    let nd = try map_err(list_get(read b.nodes, node_id), |_| => SdfError.UnknownHandle)
+    let upd = SdfNode { op: nd.op, left: nd.left, right: nd.right, part_id: nd.part_id, part_rank: nd.part_rank, p0: nd.p0, p1: nd.p1, p2: nd.p2, p3: nd.p3, v0: nd.v0, rot: nd.rot, mat: nd.mat, outer_aabb: nd.outer_aabb, layout_box: aabb }
+    return map_err(list_set(inout b.nodes, node_id, upd), |_| => SdfError.Oom)
+}
+
+pub fn sphere(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, radius: Float64, mat: SdfMaterial) -> Result(Int, SdfError) {
+    let r = try map_err(Geometry.check_finite(radius), |_| => SdfError.NonFinite)
+    if r <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let box = Aabb { min: Geometry.vec3(-r, -r, -r), max: Geometry.vec3(r, r, r) }
+    let pid = try register_part(inout b, read path, required_visible, box, box)
+    if pid < 0 or pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: OP_SPHERE, left: -1, right: -1, part_id: pid, part_rank: pid, p0: r, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: mat, outer_aabb: box, layout_box: box })
+}
+
+pub fn rounded_box(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, hx: Float64, hy: Float64, hz: Float64, bevel_r: Float64, mat: SdfMaterial) -> Result(Int, SdfError) {
+    let x = try map_err(Geometry.check_finite(hx), |_| => SdfError.NonFinite)
+    let y = try map_err(Geometry.check_finite(hy), |_| => SdfError.NonFinite)
+    let z = try map_err(Geometry.check_finite(hz), |_| => SdfError.NonFinite)
+    let r = try map_err(Geometry.check_finite(bevel_r), |_| => SdfError.NonFinite)
+    if x <= 0.0 or y <= 0.0 or z <= 0.0 or r < 0.0 or r > x or r > y or r > z {
+        return err(SdfError.InvalidDimension)
+    }
+    let box = Aabb { min: Geometry.vec3(-x, -y, -z), max: Geometry.vec3(x, y, z) }
+    let pid = try register_part(inout b, read path, required_visible, box, box)
+    if pid < 0 or pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: OP_ROUNDED_BOX, left: -1, right: -1, part_id: pid, part_rank: pid, p0: x, p1: y, p2: z, p3: r, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: mat, outer_aabb: box, layout_box: box })
+}
+
+pub fn capsule(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, radius: Float64, half_height: Float64, mat: SdfMaterial) -> Result(Int, SdfError) {
+    let r = try map_err(Geometry.check_finite(radius), |_| => SdfError.NonFinite)
+    let hh = try map_err(Geometry.check_finite(half_height), |_| => SdfError.NonFinite)
+    if r <= 0.0 or hh < 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let hy = hh + r
+    let box = Aabb { min: Geometry.vec3(-r, -hy, -r), max: Geometry.vec3(r, hy, r) }
+    let pid = try register_part(inout b, read path, required_visible, box, box)
+    if pid < 0 or pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: OP_CAPSULE, left: -1, right: -1, part_id: pid, part_rank: pid, p0: r, p1: hh, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: mat, outer_aabb: box, layout_box: box })
+}
+
+pub fn cylinder(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, radius: Float64, half_height: Float64, mat: SdfMaterial) -> Result(Int, SdfError) {
+    let r = try map_err(Geometry.check_finite(radius), |_| => SdfError.NonFinite)
+    let hh = try map_err(Geometry.check_finite(half_height), |_| => SdfError.NonFinite)
+    if r <= 0.0 or hh <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let box = Aabb { min: Geometry.vec3(-r, -hh, -r), max: Geometry.vec3(r, hh, r) }
+    let pid = try register_part(inout b, read path, required_visible, box, box)
+    if pid < 0 or pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: OP_CYLINDER, left: -1, right: -1, part_id: pid, part_rank: pid, p0: r, p1: hh, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: mat, outer_aabb: box, layout_box: box })
+}
+
+pub fn cone(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, bottom_r: Float64, top_r: Float64, half_height: Float64, mat: SdfMaterial) -> Result(Int, SdfError) {
+    let br = try map_err(Geometry.check_finite(bottom_r), |_| => SdfError.NonFinite)
+    let tr = try map_err(Geometry.check_finite(top_r), |_| => SdfError.NonFinite)
+    let hh = try map_err(Geometry.check_finite(half_height), |_| => SdfError.NonFinite)
+    if br <= 0.0 or tr < 0.0 or hh <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let mr = float_max(br, tr)
+    let box = Aabb { min: Geometry.vec3(-mr, -hh, -mr), max: Geometry.vec3(mr, hh, mr) }
+    let pid = try register_part(inout b, read path, required_visible, box, box)
+    if pid < 0 or pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: OP_CONE, left: -1, right: -1, part_id: pid, part_rank: pid, p0: br, p1: tr, p2: hh, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: mat, outer_aabb: box, layout_box: box })
+}
+
+pub fn torus(b: inout SdfBuilder, path: read Bytes, required_visible: Bool, major_r: Float64, minor_r: Float64, mat: SdfMaterial) -> Result(Int, SdfError) {
+    let r1 = try map_err(Geometry.check_finite(major_r), |_| => SdfError.NonFinite)
+    let r2 = try map_err(Geometry.check_finite(minor_r), |_| => SdfError.NonFinite)
+    if r1 <= 0.0 or r2 <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let hr = r1 + r2
+    let box = Aabb { min: Geometry.vec3(-hr, -r2, -hr), max: Geometry.vec3(hr, r2, hr) }
+    let pid = try register_part(inout b, read path, required_visible, box, box)
+    if pid < 0 or pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: OP_TORUS, left: -1, right: -1, part_id: pid, part_rank: pid, p0: r1, p1: r2, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: mat, outer_aabb: box, layout_box: box })
+}
+
+pub fn op_union(b: inout SdfBuilder, left: Int, right: Int) -> Result(Int, SdfError) {
+    let nl = try map_err(list_get(read b.nodes, left), |_| => SdfError.UnknownHandle)
+    let nr = try map_err(list_get(read b.nodes, right), |_| => SdfError.UnknownHandle)
+    let outer = Geometry.aabb_union(nl.outer_aabb, nr.outer_aabb)
+    let layout = Geometry.aabb_union(nl.layout_box, nr.layout_box)
+    return push_node(inout b, SdfNode { op: OP_UNION, left: left, right: right, part_id: 0, part_rank: 0, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: outer, layout_box: layout })
+}
+
+pub fn op_smooth_union(b: inout SdfBuilder, left: Int, right: Int, k: Float64) -> Result(Int, SdfError) {
+    let kv = try map_err(Geometry.check_finite(k), |_| => SdfError.NonFinite)
+    if kv <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let nl = try map_err(list_get(read b.nodes, left), |_| => SdfError.UnknownHandle)
+    let nr = try map_err(list_get(read b.nodes, right), |_| => SdfError.UnknownHandle)
+    let outer = Geometry.aabb_expand(Geometry.aabb_union(nl.outer_aabb, nr.outer_aabb), kv * 0.25)
+    let layout = Geometry.aabb_union(nl.layout_box, nr.layout_box)
+    return push_node(inout b, SdfNode { op: OP_SMOOTH_UNION, left: left, right: right, part_id: 0, part_rank: 0, p0: kv, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: outer, layout_box: layout })
+}
+
+pub fn op_subtract(b: inout SdfBuilder, target: Int, cutter: Int) -> Result(Int, SdfError) {
+    let nt = try map_err(list_get(read b.nodes, target), |_| => SdfError.UnknownHandle)
+    _ = try map_err(list_get(read b.nodes, cutter), |_| => SdfError.UnknownHandle)
+    return push_node(inout b, SdfNode { op: OP_SUBTRACT, left: target, right: cutter, part_id: 0, part_rank: 0, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: nt.outer_aabb, layout_box: nt.layout_box })
+}
+
+pub fn op_smooth_subtract(b: inout SdfBuilder, target: Int, cutter: Int, k: Float64) -> Result(Int, SdfError) {
+    let kv = try map_err(Geometry.check_finite(k), |_| => SdfError.NonFinite)
+    if kv <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let nt = try map_err(list_get(read b.nodes, target), |_| => SdfError.UnknownHandle)
+    _ = try map_err(list_get(read b.nodes, cutter), |_| => SdfError.UnknownHandle)
+    return push_node(inout b, SdfNode { op: OP_SMOOTH_SUBTRACT, left: target, right: cutter, part_id: 0, part_rank: 0, p0: kv, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: nt.outer_aabb, layout_box: nt.layout_box })
+}
+
+fn aabb_intersect_clamped(a: Aabb, b: Aabb) -> Aabb {
+    let lo = Geometry.vec3_max(a.min, b.min)
+    let hi = Geometry.vec3_min(a.max, b.max)
+    if lo.x > hi.x or lo.y > hi.y or lo.z > hi.z {
+        return zero_aabb()
+    }
+    return Aabb { min: lo, max: hi }
+}
+
+pub fn op_intersect(b: inout SdfBuilder, left: Int, right: Int) -> Result(Int, SdfError) {
+    let nl = try map_err(list_get(read b.nodes, left), |_| => SdfError.UnknownHandle)
+    let nr = try map_err(list_get(read b.nodes, right), |_| => SdfError.UnknownHandle)
+    let outer = aabb_intersect_clamped(nl.outer_aabb, nr.outer_aabb)
+    let layout = aabb_intersect_clamped(nl.layout_box, nr.layout_box)
+    return push_node(inout b, SdfNode { op: OP_INTERSECT, left: left, right: right, part_id: 0, part_rank: 0, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: outer, layout_box: layout })
+}
+
+fn aabb_translate(box: Aabb, d: Vec3) -> Aabb {
+    return Aabb { min: Geometry.vec3_add(box.min, d), max: Geometry.vec3_add(box.max, d) }
+}
+
+fn aabb_scale(box: Aabb, s: Float64) -> Aabb {
+    return Aabb { min: Geometry.vec3_scale(box.min, s), max: Geometry.vec3_scale(box.max, s) }
+}
+
+fn aabb_rotate(box: Aabb, q: Quat) -> Aabb {
+    let c = Geometry.aabb_center(box)
+    let e = Geometry.aabb_extents(box)
+    let nc = Geometry.quat_rotate_vec3(q, c)
+    let rx = Geometry.quat_rotate_vec3(q, Geometry.vec3(1.0, 0.0, 0.0))
+    let ry = Geometry.quat_rotate_vec3(q, Geometry.vec3(0.0, 1.0, 0.0))
+    let rz = Geometry.quat_rotate_vec3(q, Geometry.vec3(0.0, 0.0, 1.0))
+    let ex = float_abs(rx.x) * e.x + float_abs(ry.x) * e.y + float_abs(rz.x) * e.z
+    let ey = float_abs(rx.y) * e.x + float_abs(ry.y) * e.y + float_abs(rz.y) * e.z
+    let ez = float_abs(rx.z) * e.x + float_abs(ry.z) * e.y + float_abs(rz.z) * e.z
+    let ne = Geometry.vec3(ex, ey, ez)
+    return Aabb { min: Geometry.vec3_sub(nc, ne), max: Geometry.vec3_add(nc, ne) }
+}
+
+fn aabb_reflect(box: Aabb, axis: Int) -> Aabb {
+    if axis == 0 {
+        return Aabb { min: Geometry.vec3(-box.max.x, box.min.y, box.min.z), max: Geometry.vec3(-box.min.x, box.max.y, box.max.z) }
+    }
+    if axis == 1 {
+        return Aabb { min: Geometry.vec3(box.min.x, -box.max.y, box.min.z), max: Geometry.vec3(box.max.x, -box.min.y, box.max.z) }
+    }
+    return Aabb { min: Geometry.vec3(box.min.x, box.min.y, -box.max.z), max: Geometry.vec3(box.max.x, box.max.y, -box.min.z) }
+}
+
+fn transform_part_bounds_rec(b: inout SdfBuilder, node_idx: Int, op: Int, v0: Vec3, q: Quat, sc: Float64, depth: Int) -> Result(Unit, SdfError) {
+    if depth > MAX_SDF_DEPTH {
+        return err(SdfError.DepthExceeded)
+    }
+    let nd = try map_err(list_get(read b.nodes, node_idx), |_| => SdfError.UnknownHandle)
+    if nd.part_id > 0 {
+        let pm = try map_err(list_get(read b.parts, nd.part_id), |_| => SdfError.Oom)
+        var no = pm.outer_aabb
+        var nl = pm.layout_box
+        if op == OP_TRANSLATE {
+            no = aabb_translate(no, v0)
+            nl = aabb_translate(nl, v0)
+        } else if op == OP_ROTATE {
+            no = aabb_rotate(no, q)
+            nl = aabb_rotate(nl, q)
+        } else if op == OP_UNIFORM_SCALE {
+            no = aabb_scale(no, sc)
+            nl = aabb_scale(nl, sc)
+        } else if op == OP_REFLECT_X {
+            no = aabb_reflect(no, 0)
+            nl = aabb_reflect(nl, 0)
+        } else if op == OP_REFLECT_Y {
+            no = aabb_reflect(no, 1)
+            nl = aabb_reflect(nl, 1)
+        } else if op == OP_REFLECT_Z {
+            no = aabb_reflect(no, 2)
+            nl = aabb_reflect(nl, 2)
+        }
+        let upd = SdfPartMeta { part_id: pm.part_id, part_rank: pm.part_rank, group_id: pm.group_id, required_visible: pm.required_visible, path: pm.path, outer_aabb: no, layout_box: nl }
+        try map_err(list_set(inout b.parts, nd.part_id, upd), |_| => SdfError.Oom)
+    }
+    if nd.left >= 0 {
+        try transform_part_bounds_rec(inout b, nd.left, op, v0, q, sc, depth +% 1)
+    }
+    if nd.right >= 0 {
+        try transform_part_bounds_rec(inout b, nd.right, op, v0, q, sc, depth +% 1)
+    }
+    return ok(())
+}
+
+pub fn translate(b: inout SdfBuilder, child: Int, offset: Vec3) -> Result(Int, SdfError) {
+    let d = try map_err(Geometry.vec3_check_finite(offset), |_| => SdfError.NonFinite)
+    let nc = try map_err(list_get(read b.nodes, child), |_| => SdfError.UnknownHandle)
+    try transform_part_bounds_rec(inout b, child, OP_TRANSLATE, d, Geometry.quat_identity(), 1.0, 0)
+    return push_node(inout b, SdfNode { op: OP_TRANSLATE, left: child, right: -1, part_id: 0, part_rank: 0, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: d, rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: aabb_translate(nc.outer_aabb, d), layout_box: aabb_translate(nc.layout_box, d) })
+}
+
+pub fn rotate(b: inout SdfBuilder, child: Int, rot: Quat) -> Result(Int, SdfError) {
+    let qr = try map_err(Geometry.quat_check_finite(rot), |_| => SdfError.NonFinite)
+    let q = Geometry.quat_norm(qr)
+    let nc = try map_err(list_get(read b.nodes, child), |_| => SdfError.UnknownHandle)
+    var outer = aabb_rotate(nc.outer_aabb, q)
+    if nc.op == OP_SPHERE {
+        outer = nc.outer_aabb
+    }
+    try transform_part_bounds_rec(inout b, child, OP_ROTATE, Geometry.vec3_zero(), q, 1.0, 0)
+    return push_node(inout b, SdfNode { op: OP_ROTATE, left: child, right: -1, part_id: 0, part_rank: 0, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: q, mat: default_material(), outer_aabb: outer, layout_box: aabb_rotate(nc.layout_box, q) })
+}
+
+pub fn uniform_scale(b: inout SdfBuilder, child: Int, s: Float64) -> Result(Int, SdfError) {
+    let sv = try map_err(Geometry.check_finite(s), |_| => SdfError.NonFinite)
+    if sv <= 0.0 {
+        return err(SdfError.InvalidDimension)
+    }
+    let nc = try map_err(list_get(read b.nodes, child), |_| => SdfError.UnknownHandle)
+    try transform_part_bounds_rec(inout b, child, OP_UNIFORM_SCALE, Geometry.vec3_zero(), Geometry.quat_identity(), sv, 0)
+    return push_node(inout b, SdfNode { op: OP_UNIFORM_SCALE, left: child, right: -1, part_id: 0, part_rank: 0, p0: sv, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: aabb_scale(nc.outer_aabb, sv), layout_box: aabb_scale(nc.layout_box, sv) })
+}
+
+fn concat_bytes(a: read Bytes, b: read Bytes) -> Result(Bytes, SdfError) {
+    with var buf = try map_err(buf_new(bytes_len(read a) +% bytes_len(read b) +% 4), |_| => SdfError.Oom) {
+        try map_err(buf_append_bytes(inout buf, read a), |_| => SdfError.Oom)
+        try map_err(buf_append_bytes(inout buf, read b), |_| => SdfError.Oom)
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => SdfError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => SdfError.Oom)
+    } close buf_free(take buf)
+}
+
+fn append_suffix_int(a: read Bytes, idx: Int) -> Result(Bytes, SdfError) {
+    with var buf = try map_err(buf_new(bytes_len(read a) +% 16), |_| => SdfError.Oom) {
+        try map_err(buf_append_bytes(inout buf, read a), |_| => SdfError.Oom)
+        try map_err(buf_push_byte(inout buf, 95), |_| => SdfError.Oom)
+        try map_err(buf_append_int(inout buf, idx), |_| => SdfError.Oom)
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => SdfError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => SdfError.Oom)
+    } close buf_free(take buf)
+}
+
+fn clone_subgraph_suffixed(b: inout SdfBuilder, node_idx: Int, suffix: read Bytes, depth: Int) -> Result(Int, SdfError) {
+    if depth > MAX_SDF_DEPTH {
+        return err(SdfError.DepthExceeded)
+    }
+    let nd = try map_err(list_get(read b.nodes, node_idx), |_| => SdfError.UnknownHandle)
+    var nl = -1
+    var nr = -1
+    if nd.left >= 0 {
+        nl = try clone_subgraph_suffixed(inout b, nd.left, read suffix, depth +% 1)
+    }
+    if nd.right >= 0 {
+        nr = try clone_subgraph_suffixed(inout b, nd.right, read suffix, depth +% 1)
+    }
+    var new_pid = 0
+    if nd.part_id > 0 {
+        let pm = try map_err(list_get(read b.parts, nd.part_id), |_| => SdfError.Oom)
+        let new_path = try concat_bytes(read pm.path, read suffix)
+        new_pid = try register_part(inout b, read new_path, pm.required_visible, pm.outer_aabb, pm.layout_box)
+    }
+    if new_pid < 0 or new_pid > 65535 {
+        return err(SdfError.NodeBudgetExceeded)
+    }
+    return push_node(inout b, SdfNode { op: nd.op, left: nl, right: nr, part_id: new_pid, part_rank: new_pid, p0: nd.p0, p1: nd.p1, p2: nd.p2, p3: nd.p3, v0: nd.v0, rot: nd.rot, mat: nd.mat, outer_aabb: nd.outer_aabb, layout_box: nd.layout_box })
+}
+
+fn rename_subgraph_parts(b: inout SdfBuilder, node_idx: Int, suffix: read Bytes, depth: Int) -> Result(Unit, SdfError) {
+    if bytes_len(read suffix) == 0 {
+        return ok(())
+    }
+    if depth > MAX_SDF_DEPTH {
+        return err(SdfError.DepthExceeded)
+    }
+    let nd = try map_err(list_get(read b.nodes, node_idx), |_| => SdfError.UnknownHandle)
+    if nd.part_id > 0 {
+        let pm = try map_err(list_get(read b.parts, nd.part_id), |_| => SdfError.Oom)
+        let np = try concat_bytes(read pm.path, read suffix)
+        let total = list_len(read b.parts)
+        for i in 1 .. total {
+            if i != nd.part_id {
+                let other = try map_err(list_get(read b.parts, i), |_| => SdfError.Oom)
+                if bytes_eq(read other.path, read np) {
+                    return err(SdfError.DuplicatePartPath)
+                }
+            }
+        }
+        let upd = SdfPartMeta { part_id: pm.part_id, part_rank: pm.part_rank, group_id: pm.group_id, required_visible: pm.required_visible, path: np, outer_aabb: pm.outer_aabb, layout_box: pm.layout_box }
+        try map_err(list_set(inout b.parts, nd.part_id, upd), |_| => SdfError.Oom)
+    }
+    if nd.left >= 0 {
+        try rename_subgraph_parts(inout b, nd.left, read suffix, depth +% 1)
+    }
+    if nd.right >= 0 {
+        try rename_subgraph_parts(inout b, nd.right, read suffix, depth +% 1)
+    }
+    return ok(())
+}
+
+fn reflect_node(b: inout SdfBuilder, child: Int, axis: Int) -> Result(Int, SdfError) {
+    let nc = try map_err(list_get(read b.nodes, child), |_| => SdfError.UnknownHandle)
+    var op = OP_REFLECT_X
+    if axis == 1 {
+        op = OP_REFLECT_Y
+    } else if axis == 2 {
+        op = OP_REFLECT_Z
+    }
+    try transform_part_bounds_rec(inout b, child, op, Geometry.vec3_zero(), Geometry.quat_identity(), 1.0, 0)
+    return push_node(inout b, SdfNode { op: op, left: child, right: -1, part_id: 0, part_rank: 0, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: default_material(), outer_aabb: aabb_reflect(nc.outer_aabb, axis), layout_box: aabb_reflect(nc.layout_box, axis) })
+}
+
+fn mirror_axis(b: inout SdfBuilder, child: Int, axis: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, SdfError) {
+    let cloned = try clone_subgraph_suffixed(inout b, child, read neg_suffix, 0)
+    try rename_subgraph_parts(inout b, child, read pos_suffix, 0)
+    let refl = try reflect_node(inout b, cloned, axis)
+    return op_union(inout b, child, refl)
+}
+
+pub fn mirror_x(b: inout SdfBuilder, child: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, SdfError) {
+    return mirror_axis(inout b, child, 0, read pos_suffix, read neg_suffix)
+}
+
+pub fn mirror_y(b: inout SdfBuilder, child: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, SdfError) {
+    return mirror_axis(inout b, child, 1, read pos_suffix, read neg_suffix)
+}
+
+pub fn mirror_z(b: inout SdfBuilder, child: Int, pos_suffix: read Bytes, neg_suffix: read Bytes) -> Result(Int, SdfError) {
+    return mirror_axis(inout b, child, 2, read pos_suffix, read neg_suffix)
+}
+
+pub fn radial_array(b: inout SdfBuilder, child: Int, count: Int, axis: Vec3) -> Result(Int, SdfError) {
+    if count < 2 or count > 32 {
+        return err(SdfError.InvalidDimension)
+    }
+    let ax = try map_err(Geometry.vec3_check_finite(axis), |_| => SdfError.NonFinite)
+    let uax = Geometry.safe_norm3(ax, Geometry.vec3(0.0, 1.0, 0.0))
+    let step = TAU / int_to_float(count)
+    var acc = child
+    for i in 1 .. count {
+        let suf = try append_suffix_int("", i)
+        let cloned = try clone_subgraph_suffixed(inout b, child, read suf, 0)
+        let q = Geometry.quat_from_axis_angle(uax, step * int_to_float(i))
+        let rotated = try rotate(inout b, cloned, q)
+        acc = try op_union(inout b, acc, rotated)
+    }
+    try rename_subgraph_parts(inout b, child, "_0", 0)
+    return ok(acc)
+}
+
+pub fn on_top_of(b: inout SdfBuilder, child: Int, target: Int, clearance: Float64) -> Result(Int, SdfError) {
+    let cl = try map_err(Geometry.check_finite(clearance), |_| => SdfError.NonFinite)
+    let cb = try node_layout_box(read b, child)
+    let tb = try node_layout_box(read b, target)
+    let cc = Geometry.aabb_center(cb)
+    let tc = Geometry.aabb_center(tb)
+    let dx = tc.x - cc.x
+    let dy = (tb.max.y + cl) - cb.min.y
+    let dz = tc.z - cc.z
+    return translate(inout b, child, Geometry.vec3(dx, dy, dz))
+}
+
+pub fn under(b: inout SdfBuilder, child: Int, target: Int, clearance: Float64) -> Result(Int, SdfError) {
+    let cl = try map_err(Geometry.check_finite(clearance), |_| => SdfError.NonFinite)
+    let cb = try node_layout_box(read b, child)
+    let tb = try node_layout_box(read b, target)
+    let cc = Geometry.aabb_center(cb)
+    let tc = Geometry.aabb_center(tb)
+    let dx = tc.x - cc.x
+    let dy = (tb.min.y - cl) - cb.max.y
+    let dz = tc.z - cc.z
+    return translate(inout b, child, Geometry.vec3(dx, dy, dz))
+}
+
+pub fn flush_front(b: inout SdfBuilder, child: Int, target: Int, clearance: Float64) -> Result(Int, SdfError) {
+    let cl = try map_err(Geometry.check_finite(clearance), |_| => SdfError.NonFinite)
+    let cb = try node_layout_box(read b, child)
+    let tb = try node_layout_box(read b, target)
+    let cc = Geometry.aabb_center(cb)
+    let tc = Geometry.aabb_center(tb)
+    let dx = tc.x - cc.x
+    let dy = tc.y - cc.y
+    let dz = (tb.min.z - cl) - cb.max.z
+    return translate(inout b, child, Geometry.vec3(dx, dy, dz))
+}
+
+pub fn centered_on(b: inout SdfBuilder, child: Int, target: Int) -> Result(Int, SdfError) {
+    let cb = try node_layout_box(read b, child)
+    let tb = try node_layout_box(read b, target)
+    let cc = Geometry.aabb_center(cb)
+    let tc = Geometry.aabb_center(tb)
+    return translate(inout b, child, Geometry.vec3_sub(tc, cc))
+}
+
+pub fn attach_socket(b: inout SdfBuilder, child: Int, socket_name: read Bytes) -> Result(Int, SdfError) {
+    let sk = try find_socket(read b, read socket_name)
+    let rot_h = try rotate(inout b, child, sk.rot)
+    return translate(inout b, rot_h, sk.pos)
+}
+
+fn eval_primitive_dist(nd: read SdfNode, p: Vec3) -> Float64 {
+    if nd.op == OP_SPHERE {
+        return Geometry.vec3_len(p) - nd.p0
+    }
+    if nd.op == OP_ROUNDED_BOX {
+        let r = nd.p3
+        let bx = nd.p0 - r
+        let by = nd.p1 - r
+        let bz = nd.p2 - r
+        let qx = float_abs(p.x) - bx
+        let qy = float_abs(p.y) - by
+        let qz = float_abs(p.z) - bz
+        let ox = float_max(qx, 0.0)
+        let oy = float_max(qy, 0.0)
+        let oz = float_max(qz, 0.0)
+        let out_d = float_sqrt(ox * ox + oy * oy + oz * oz)
+        let in_d = float_min(float_max(qx, float_max(qy, qz)), 0.0)
+        return out_d + in_d - r
+    }
+    if nd.op == OP_CAPSULE {
+        let cy = Math.clamp(p.y, -nd.p1, nd.p1)
+        let dy = p.y - cy
+        return float_sqrt(p.x * p.x + dy * dy + p.z * p.z) - nd.p0
+    }
+    if nd.op == OP_CYLINDER {
+        let dx = Math.hypot(p.x, p.z) - nd.p0
+        let dy = float_abs(p.y) - nd.p1
+        let ox = float_max(dx, 0.0)
+        let oy = float_max(dy, 0.0)
+        return float_min(float_max(dx, dy), 0.0) + float_sqrt(ox * ox + oy * oy)
+    }
+    if nd.op == OP_CONE {
+        let qx = Math.hypot(p.x, p.z)
+        let qy = p.y
+        let br = nd.p0
+        let tr = nd.p1
+        let hh = nd.p2
+        let k1x = tr
+        let k1y = hh
+        let k2x = tr - br
+        let k2y = 2.0 * hh
+        var cap_r = tr
+        if qy < 0.0 {
+            cap_r = br
+        }
+        let cax = qx - float_min(qx, cap_r)
+        let cay = float_abs(qy) - hh
+        let denom = k2x * k2x + k2y * k2y
+        var t = 0.0
+        if denom > 1.0e-18 {
+            t = Math.clamp(((k1x - qx) * k2x + (k1y - qy) * k2y) / denom, 0.0, 1.0)
+        }
+        let cbx = qx - k1x + k2x * t
+        let cby = qy - k1y + k2y * t
+        var s = 1.0
+        if cbx < 0.0 and cay < 0.0 {
+            s = -1.0
+        }
+        return s * float_sqrt(float_min(cax * cax + cay * cay, cbx * cbx + cby * cby))
+    }
+    let qx = Math.hypot(p.x, p.z) - nd.p0
+    return Math.hypot(qx, p.y) - nd.p1
+}
+
+fn eval_dist_rec(nodes: read List(SdfNode), idx: Int, p: Vec3, depth: Int) -> Float64 {
+    if depth > MAX_SDF_DEPTH or idx < 0 or idx >= list_len(read nodes) {
+        return 1.0e6
+    }
+    let nd = nodes[idx]
+    if nd.op <= OP_TORUS {
+        return eval_primitive_dist(read nd, p)
+    }
+    if nd.op == OP_TRANSLATE {
+        return eval_dist_rec(read nodes, nd.left, Geometry.vec3_sub(p, nd.v0), depth +% 1)
+    }
+    if nd.op == OP_ROTATE {
+        let lp = Geometry.quat_rotate_vec3(Geometry.quat_conj(nd.rot), p)
+        return eval_dist_rec(read nodes, nd.left, lp, depth +% 1)
+    }
+    if nd.op == OP_UNIFORM_SCALE {
+        let inv = 1.0 / nd.p0
+        return eval_dist_rec(read nodes, nd.left, Geometry.vec3_scale(p, inv), depth +% 1) * nd.p0
+    }
+    if nd.op == OP_REFLECT_X {
+        return eval_dist_rec(read nodes, nd.left, Geometry.vec3(-p.x, p.y, p.z), depth +% 1)
+    }
+    if nd.op == OP_REFLECT_Y {
+        return eval_dist_rec(read nodes, nd.left, Geometry.vec3(p.x, -p.y, p.z), depth +% 1)
+    }
+    if nd.op == OP_REFLECT_Z {
+        return eval_dist_rec(read nodes, nd.left, Geometry.vec3(p.x, p.y, -p.z), depth +% 1)
+    }
+    let dl = eval_dist_rec(read nodes, nd.left, p, depth +% 1)
+    let dr = eval_dist_rec(read nodes, nd.right, p, depth +% 1)
+    if nd.op == OP_UNION {
+        return float_min(dl, dr)
+    }
+    if nd.op == OP_SMOOTH_UNION {
+        let k = nd.p0
+        let h = Math.clamp(0.5 + 0.5 * (dr - dl) / k, 0.0, 1.0)
+        return Math.lerp(dr, dl, h) - k * h * (1.0 - h)
+    }
+    if nd.op == OP_SUBTRACT {
+        return float_max(dl, -dr)
+    }
+    if nd.op == OP_SMOOTH_SUBTRACT {
+        let k = nd.p0
+        let h = Math.clamp(0.5 - 0.5 * (dl + dr) / k, 0.0, 1.0)
+        return Math.lerp(dl, -dr, h) + k * h * (1.0 - h)
+    }
+    return float_max(dl, dr)
+}
+
+pub fn eval_dist(nodes: read List(SdfNode), root: Int, p: Vec3) -> Float64 {
+    return Geometry.canon_f64(eval_dist_rec(read nodes, root, p, 0))
+}
+
+fn eval_sample_rec(nodes: read List(SdfNode), idx: Int, p: Vec3, depth: Int) -> SdfSample {
+    if depth > MAX_SDF_DEPTH or idx < 0 or idx >= list_len(read nodes) {
+        return SdfSample { dist: 1.0e6, part_id: 0, part_rank: 0, seam_runner_up: 0, mat: default_material() }
+    }
+    let nd = nodes[idx]
+    if nd.op <= OP_TORUS {
+        return SdfSample { dist: Geometry.canon_f64(eval_primitive_dist(read nd, p)), part_id: nd.part_id, part_rank: nd.part_rank, seam_runner_up: 0, mat: nd.mat }
+    }
+    if nd.op == OP_TRANSLATE {
+        return eval_sample_rec(read nodes, nd.left, Geometry.vec3_sub(p, nd.v0), depth +% 1)
+    }
+    if nd.op == OP_ROTATE {
+        let lp = Geometry.quat_rotate_vec3(Geometry.quat_conj(nd.rot), p)
+        return eval_sample_rec(read nodes, nd.left, lp, depth +% 1)
+    }
+    if nd.op == OP_UNIFORM_SCALE {
+        let inv = 1.0 / nd.p0
+        let s = eval_sample_rec(read nodes, nd.left, Geometry.vec3_scale(p, inv), depth +% 1)
+        return SdfSample { dist: Geometry.canon_f64(s.dist * nd.p0), part_id: s.part_id, part_rank: s.part_rank, seam_runner_up: s.seam_runner_up, mat: s.mat }
+    }
+    if nd.op == OP_REFLECT_X {
+        return eval_sample_rec(read nodes, nd.left, Geometry.vec3(-p.x, p.y, p.z), depth +% 1)
+    }
+    if nd.op == OP_REFLECT_Y {
+        return eval_sample_rec(read nodes, nd.left, Geometry.vec3(p.x, -p.y, p.z), depth +% 1)
+    }
+    if nd.op == OP_REFLECT_Z {
+        return eval_sample_rec(read nodes, nd.left, Geometry.vec3(p.x, p.y, -p.z), depth +% 1)
+    }
+    let sl = eval_sample_rec(read nodes, nd.left, p, depth +% 1)
+    let sr = eval_sample_rec(read nodes, nd.right, p, depth +% 1)
+    if nd.op == OP_UNION or nd.op == OP_SMOOTH_UNION {
+        var dist = float_min(sl.dist, sr.dist)
+        var eps = SEAM_TIE_EPS
+        var left_wins = sl.dist < sr.dist or (sl.dist == sr.dist and sl.part_rank <= sr.part_rank)
+        var win_mat = sl.mat
+        if not left_wins {
+            win_mat = sr.mat
+        }
+        if nd.op == OP_SMOOTH_UNION {
+            let k = nd.p0
+            if k > eps {
+                eps = k
+            }
+            let h = Math.clamp(0.5 + 0.5 * (sr.dist - sl.dist) / k, 0.0, 1.0)
+            dist = Math.lerp(sr.dist, sl.dist, h) - k * h * (1.0 - h)
+            win_mat = mat_lerp(sr.mat, sl.mat, h, win_mat.flat_shaded)
+        }
+        var win_pid = sl.part_id
+        var win_rank = sl.part_rank
+        var win_ru = sl.seam_runner_up
+        var lose_pid = sr.part_id
+        if not left_wins {
+            win_pid = sr.part_id
+            win_rank = sr.part_rank
+            win_ru = sr.seam_runner_up
+            lose_pid = sl.part_id
+        }
+        if float_abs(sl.dist - sr.dist) < eps and lose_pid != 0 and lose_pid != win_pid {
+            win_ru = lose_pid
+        }
+        return SdfSample { dist: Geometry.canon_f64(dist), part_id: win_pid, part_rank: win_rank, seam_runner_up: win_ru, mat: win_mat }
+    }
+    if nd.op == OP_INTERSECT {
+        let dist = float_max(sl.dist, sr.dist)
+        let left_wins = sl.dist > sr.dist or (sl.dist == sr.dist and sl.part_rank <= sr.part_rank)
+        var win = sl
+        var lose_pid = sr.part_id
+        if not left_wins {
+            win = sr
+            lose_pid = sl.part_id
+        }
+        var ru = win.seam_runner_up
+        if float_abs(sl.dist - sr.dist) < SEAM_TIE_EPS and lose_pid != 0 and lose_pid != win.part_id {
+            ru = lose_pid
+        }
+        return SdfSample { dist: Geometry.canon_f64(dist), part_id: win.part_id, part_rank: win.part_rank, seam_runner_up: ru, mat: win.mat }
+    }
+    let neg_r = -sr.dist
+    var dist = float_max(sl.dist, neg_r)
+    var eps = SEAM_TIE_EPS
+    if nd.op == OP_SMOOTH_SUBTRACT {
+        let k = nd.p0
+        if k > eps {
+            eps = k
+        }
+        let h = Math.clamp(0.5 - 0.5 * (sl.dist + sr.dist) / k, 0.0, 1.0)
+        dist = Math.lerp(sl.dist, neg_r, h) + k * h * (1.0 - h)
+    }
+    if neg_r > sl.dist {
+        if sr.part_id != 0 {
+            var ru = sr.seam_runner_up
+            if float_abs(sl.dist - neg_r) < eps and sl.part_id != 0 and sl.part_id != sr.part_id {
+                ru = sl.part_id
+            }
+            return SdfSample { dist: Geometry.canon_f64(dist), part_id: sr.part_id, part_rank: sr.part_rank, seam_runner_up: ru, mat: sr.mat }
+        }
+        return SdfSample { dist: Geometry.canon_f64(dist), part_id: sl.part_id, part_rank: sl.part_rank, seam_runner_up: sl.seam_runner_up, mat: sl.mat }
+    }
+    var ru = sl.seam_runner_up
+    if float_abs(sl.dist - neg_r) < eps and sr.part_id != 0 and sr.part_id != sl.part_id {
+        ru = sr.part_id
+    }
+    return SdfSample { dist: Geometry.canon_f64(dist), part_id: sl.part_id, part_rank: sl.part_rank, seam_runner_up: ru, mat: sl.mat }
+}
+
+pub fn eval_sample(nodes: read List(SdfNode), root: Int, p: Vec3) -> SdfSample {
+    return eval_sample_rec(read nodes, root, p, 0)
+}
+
+pub fn probe_surface_axis(b: read SdfBuilder, root: Int, origin: Vec3, dir: Vec3, t_min: Float64, t_max: Float64) -> Result(Float64, SdfError) {
+    let o = try map_err(Geometry.vec3_check_finite(origin), |_| => SdfError.NonFinite)
+    let d0 = try map_err(Geometry.vec3_check_finite(dir), |_| => SdfError.NonFinite)
+    let lo0 = try map_err(Geometry.check_finite(t_min), |_| => SdfError.NonFinite)
+    let hi0 = try map_err(Geometry.check_finite(t_max), |_| => SdfError.NonFinite)
+    if hi0 <= lo0 or root < 0 or root >= list_len(read b.nodes) {
+        return err(SdfError.InvalidDimension)
+    }
+    let u = Geometry.safe_norm3(d0, Geometry.vec3(0.0, -1.0, 0.0))
+    let steps = 64
+    let step = (hi0 - lo0) / int_to_float(steps)
+    var prev_t = lo0
+    var prev_f = eval_dist(read b.nodes, root, Geometry.vec3_add(o, Geometry.vec3_scale(u, prev_t)))
+    for i in 1 .. (steps +% 1) {
+        let cur_t = lo0 + step * int_to_float(i)
+        let cur_f = eval_dist(read b.nodes, root, Geometry.vec3_add(o, Geometry.vec3_scale(u, cur_t)))
+        if (prev_f > 0.0 and cur_f <= 0.0) or (prev_f <= 0.0 and cur_f > 0.0) {
+            var a = prev_t
+            var fa = prev_f
+            var c = cur_t
+            for it in 0 .. 24 {
+                let mid = 0.5 * (a + c)
+                let fm = eval_dist(read b.nodes, root, Geometry.vec3_add(o, Geometry.vec3_scale(u, mid)))
+                if (fa > 0.0 and fm > 0.0) or (fa <= 0.0 and fm <= 0.0) {
+                    a = mid
+                    fa = fm
+                } else {
+                    c = mid
+                }
+            }
+            return ok(Geometry.canon_f64(0.5 * (a + c)))
+        }
+        prev_t = cur_t
+        prev_f = cur_f
+    }
+    return err(SdfError.EmptyModel)
+}
+
+fn check_dag_dfs(nodes: read List(SdfNode), idx: Int, state: inout List(Int), depth: Int) -> Result(Unit, SdfError) {
+    if depth > MAX_SDF_DEPTH {
+        return err(SdfError.DepthExceeded)
+    }
+    if idx < 0 or idx >= list_len(read nodes) {
+        return err(SdfError.UnknownHandle)
+    }
+    let st = try map_err(list_get(read state, idx), |_| => SdfError.Oom)
+    if st == 1 {
+        return err(SdfError.CycleDetected)
+    }
+    if st == 2 {
+        return ok(())
+    }
+    try map_err(list_set(inout state, idx, 1), |_| => SdfError.Oom)
+    let nd = try map_err(list_get(read nodes, idx), |_| => SdfError.UnknownHandle)
+    if nd.left >= 0 {
+        try check_dag_dfs(read nodes, nd.left, inout state, depth +% 1)
+    }
+    if nd.right >= 0 {
+        try check_dag_dfs(read nodes, nd.right, inout state, depth +% 1)
+    }
+    try map_err(list_set(inout state, idx, 2), |_| => SdfError.Oom)
+    return ok(())
+}
+
+fn cmp_part_rank(a: read PartRankEntry, b: read PartRankEntry) -> Int {
+    let c = Ord.cmp(read a.path, read b.path)
+    if c != 0 {
+        return c
+    }
+    if a.part_id < b.part_id {
+        return -1
+    }
+    if a.part_id > b.part_id {
+        return 1
+    }
+    return 0
+}
+
+fn append_f64_bits_le(out: inout ByteBuf, x: Float64) -> Result(Unit, SdfError) {
+    let b = float_to_bits(Geometry.canon_f64(x))
+    try map_err(buf_append_int(inout out, b), |_| => SdfError.Oom)
+    return map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+}
+
+fn compute_recipe_sha256(nodes: read List(SdfNode), parts: read List(SdfPartMeta), sockets: read List(SdfSocket), groups: read List(SdfRigidGroup)) -> Result(Bytes, SdfError) {
+    with var out = try map_err(buf_new(512), |_| => SdfError.Oom) {
+        try map_err(buf_append_slice(inout out, str_slice("MIST_SDF_V1:")), |_| => SdfError.Oom)
+        let gn = list_len(read groups)
+        try map_err(buf_append_int(inout out, gn), |_| => SdfError.Oom)
+        for i in 0 .. gn {
+            let g = try map_err(list_get(read groups, i), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 59), |_| => SdfError.Oom)
+            try map_err(buf_append_bytes(inout out, read g.name), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 61), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, g.parent_group_id), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try map_err(buf_append_bytes(inout out, read g.attach_socket), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, g.root_node), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try append_f64_bits_le(inout out, g.offset.x)
+            try append_f64_bits_le(inout out, g.offset.y)
+            try append_f64_bits_le(inout out, g.offset.z)
+            try append_f64_bits_le(inout out, g.rot.x)
+            try append_f64_bits_le(inout out, g.rot.y)
+            try append_f64_bits_le(inout out, g.rot.z)
+            try append_f64_bits_le(inout out, g.rot.w)
+        }
+        let sn = list_len(read sockets)
+        try map_err(buf_append_slice(inout out, str_slice("|S:")), |_| => SdfError.Oom)
+        for i in 0 .. sn {
+            let sk = try map_err(list_get(read sockets, i), |_| => SdfError.Oom)
+            try map_err(buf_append_bytes(inout out, read sk.name), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 58), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, sk.parent_group_id), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try append_f64_bits_le(inout out, sk.pos.x)
+            try append_f64_bits_le(inout out, sk.pos.y)
+            try append_f64_bits_le(inout out, sk.pos.z)
+            try append_f64_bits_le(inout out, sk.rot.x)
+            try append_f64_bits_le(inout out, sk.rot.y)
+            try append_f64_bits_le(inout out, sk.rot.z)
+            try append_f64_bits_le(inout out, sk.rot.w)
+            try map_err(buf_push_byte(inout out, 59), |_| => SdfError.Oom)
+        }
+        let pn = list_len(read parts)
+        try map_err(buf_append_slice(inout out, str_slice("|P:")), |_| => SdfError.Oom)
+        for i in 0 .. pn {
+            let pm = try map_err(list_get(read parts, i), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, pm.part_id), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 58), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, pm.group_id), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 58), |_| => SdfError.Oom)
+            if pm.required_visible {
+                try map_err(buf_push_byte(inout out, 49), |_| => SdfError.Oom)
+            } else {
+                try map_err(buf_push_byte(inout out, 48), |_| => SdfError.Oom)
+            }
+            try map_err(buf_push_byte(inout out, 58), |_| => SdfError.Oom)
+            try map_err(buf_append_bytes(inout out, read pm.path), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 59), |_| => SdfError.Oom)
+        }
+        let nn = list_len(read nodes)
+        try map_err(buf_append_slice(inout out, str_slice("|N:")), |_| => SdfError.Oom)
+        for i in 0 .. nn {
+            let nd = try map_err(list_get(read nodes, i), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, nd.op), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, nd.left), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, nd.right), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try map_err(buf_append_int(inout out, nd.part_id), |_| => SdfError.Oom)
+            try map_err(buf_push_byte(inout out, 44), |_| => SdfError.Oom)
+            try append_f64_bits_le(inout out, nd.p0)
+            try append_f64_bits_le(inout out, nd.p1)
+            try append_f64_bits_le(inout out, nd.p2)
+            try append_f64_bits_le(inout out, nd.p3)
+            try append_f64_bits_le(inout out, nd.v0.x)
+            try append_f64_bits_le(inout out, nd.v0.y)
+            try append_f64_bits_le(inout out, nd.v0.z)
+            try append_f64_bits_le(inout out, nd.rot.x)
+            try append_f64_bits_le(inout out, nd.rot.y)
+            try append_f64_bits_le(inout out, nd.rot.z)
+            try append_f64_bits_le(inout out, nd.rot.w)
+            try append_f64_bits_le(inout out, nd.mat.r)
+            try append_f64_bits_le(inout out, nd.mat.g)
+            try append_f64_bits_le(inout out, nd.mat.b)
+            try append_f64_bits_le(inout out, nd.mat.roughness)
+            try append_f64_bits_le(inout out, nd.mat.metallic)
+            try append_f64_bits_le(inout out, nd.mat.emissive)
+            if nd.mat.flat_shaded {
+                try map_err(buf_push_byte(inout out, 49), |_| => SdfError.Oom)
+            } else {
+                try map_err(buf_push_byte(inout out, 48), |_| => SdfError.Oom)
+            }
+            try map_err(buf_push_byte(inout out, 59), |_| => SdfError.Oom)
+        }
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => SdfError.Oom)
+        return map_err(Crypto.sha256_hex(sl), |_| => SdfError.Oom)
+    } close buf_free(take out)
+}
+
+pub fn compile_model(b: read SdfBuilder) -> Result(SdfModel, SdfError) {
+    let nn = list_len(read b.nodes)
+    let gn = list_len(read b.groups)
+    let pn = list_len(read b.parts)
+    if nn == 0 or gn == 0 {
+        return err(SdfError.EmptyModel)
+    }
+    with var dfs_state = try map_err(list_new(Int, nn), |_| => SdfError.Oom) {
+        for i in 0 .. nn {
+            _ = try map_err(list_push(inout dfs_state, 0), |_| => SdfError.Oom)
+        }
+        for gi in 0 .. gn {
+            let g = try map_err(list_get(read b.groups, gi), |_| => SdfError.Oom)
+            if g.root_node < 0 or g.root_node >= nn {
+                return err(SdfError.EmptyModel)
+            }
+            if bytes_len(read g.attach_socket) > 0 {
+                let sk = try find_socket(read b, read g.attach_socket)
+                if g.parent_group_id >= 0 and sk.parent_group_id != g.parent_group_id {
+                    return err(SdfError.UnknownSocket)
+                }
+            }
+            for k in 0 .. nn {
+                try map_err(list_set(inout dfs_state, k, 0), |_| => SdfError.Oom)
+            }
+            try check_dag_dfs(read b.nodes, g.root_node, inout dfs_state, 0)
+        }
+    } close list_free(take dfs_state)
+    with var rank_entries = try map_err(list_new(PartRankEntry, pn), |_| => SdfError.Oom) {
+        for i in 1 .. pn {
+            let pm = try map_err(list_get(read b.parts, i), |_| => SdfError.Oom)
+            let pc = try map_err(bytes_clone(read pm.path), |_| => SdfError.Oom)
+            _ = try map_err(list_push(inout rank_entries, PartRankEntry { part_id: i, path: pc }), |_| => SdfError.Oom)
+        }
+        Sort.sort_by(inout rank_entries, cmp_part_rank)
+        with var pid_to_rank = try map_err(list_new(Int, pn), |_| => SdfError.Oom) {
+            for i in 0 .. pn {
+                _ = try map_err(list_push(inout pid_to_rank, 0), |_| => SdfError.Oom)
+            }
+            let rn = list_len(read rank_entries)
+            for r in 0 .. rn {
+                let ent = try map_err(list_get(read rank_entries, r), |_| => SdfError.Oom)
+                try map_err(list_set(inout pid_to_rank, ent.part_id, r +% 1), |_| => SdfError.Oom)
+            }
+            var out_nodes = try map_err(list_new(SdfNode, nn), |_| => SdfError.Oom)
+            match list_new(SdfPartMeta, pn) {
+                err(_) => {
+                    list_free(take out_nodes)
+                    return err(SdfError.Oom)
+                }
+                ok(op0) => {
+                    var out_parts = op0
+                    match list_new(SdfSocket, 8) {
+                        err(_) => {
+                            list_free(take out_parts)
+                            list_free(take out_nodes)
+                            return err(SdfError.Oom)
+                        }
+                        ok(os0) => {
+                            var out_sockets = os0
+                            match list_new(SdfRigidGroup, gn) {
+                                err(_) => {
+                                    list_free(take out_sockets)
+                                    list_free(take out_parts)
+                                    list_free(take out_nodes)
+                                    return err(SdfError.Oom)
+                                }
+                                ok(og0) => {
+                                    var out_groups = og0
+                                    var ok_copy = true
+                                    for i in 0 .. nn {
+                                        if not ok_copy {
+                                            break
+                                        }
+                                        match list_get(read b.nodes, i) {
+                                            err(_) => {
+                                                ok_copy = false
+                                            }
+                                            ok(nd) => {
+                                                var rk = 0
+                                                if nd.part_id > 0 and nd.part_id < pn {
+                                                    rk = unwrap_or(list_get(read pid_to_rank, nd.part_id), 0)
+                                                }
+                                                if rk < 0 or rk > 65535 {
+                                                    rk = 0
+                                                }
+                                                let cn = SdfNode { op: nd.op, left: nd.left, right: nd.right, part_id: nd.part_id, part_rank: rk, p0: nd.p0, p1: nd.p1, p2: nd.p2, p3: nd.p3, v0: nd.v0, rot: nd.rot, mat: nd.mat, outer_aabb: nd.outer_aabb, layout_box: nd.layout_box }
+                                                if not is_ok(list_push(inout out_nodes, cn)) {
+                                                    ok_copy = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for i in 0 .. pn {
+                                        if not ok_copy {
+                                            break
+                                        }
+                                        match list_get(read b.parts, i) {
+                                            err(_) => {
+                                                ok_copy = false
+                                            }
+                                            ok(pm) => {
+                                                var rk = unwrap_or(list_get(read pid_to_rank, i), 0)
+                                                if rk < 0 or rk > 65535 {
+                                                    rk = 0
+                                                }
+                                                match bytes_clone(read pm.path) {
+                                                    err(_) => {
+                                                        ok_copy = false
+                                                    }
+                                                    ok(pc) => {
+                                                        let cp = SdfPartMeta { part_id: pm.part_id, part_rank: rk, group_id: pm.group_id, required_visible: pm.required_visible, path: pc, outer_aabb: pm.outer_aabb, layout_box: pm.layout_box }
+                                                        if not is_ok(list_push(inout out_parts, cp)) {
+                                                            ok_copy = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let sn = list_len(read b.sockets)
+                                    for i in 0 .. sn {
+                                        if not ok_copy {
+                                            break
+                                        }
+                                        match list_get(read b.sockets, i) {
+                                            err(_) => {
+                                                ok_copy = false
+                                            }
+                                            ok(sk) => {
+                                                match bytes_clone(read sk.name) {
+                                                    err(_) => {
+                                                        ok_copy = false
+                                                    }
+                                                    ok(nc) => {
+                                                        if not is_ok(list_push(inout out_sockets, SdfSocket { name: nc, parent_group_id: sk.parent_group_id, pos: sk.pos, rot: sk.rot })) {
+                                                            ok_copy = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    for i in 0 .. gn {
+                                        if not ok_copy {
+                                            break
+                                        }
+                                        match list_get(read b.groups, i) {
+                                            err(_) => {
+                                                ok_copy = false
+                                            }
+                                            ok(g) => {
+                                                match bytes_clone(read g.name) {
+                                                    err(_) => {
+                                                        ok_copy = false
+                                                    }
+                                                    ok(gn_c) => {
+                                                        match bytes_clone(read g.attach_socket) {
+                                                            err(_) => {
+                                                                ok_copy = false
+                                                            }
+                                                            ok(gs_c) => {
+                                                                let cg = SdfRigidGroup { group_id: g.group_id, parent_group_id: g.parent_group_id, name: gn_c, attach_socket: gs_c, offset: g.offset, rot: g.rot, root_node: g.root_node, outer_aabb: g.outer_aabb }
+                                                                if not is_ok(list_push(inout out_groups, cg)) {
+                                                                    ok_copy = false
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if not ok_copy {
+                                        list_free(take out_groups)
+                                        list_free(take out_sockets)
+                                        list_free(take out_parts)
+                                        list_free(take out_nodes)
+                                        return err(SdfError.Oom)
+                                    }
+                                    match compute_recipe_sha256(read out_nodes, read out_parts, read out_sockets, read out_groups) {
+                                        err(e) => {
+                                            list_free(take out_groups)
+                                            list_free(take out_sockets)
+                                            list_free(take out_parts)
+                                            list_free(take out_nodes)
+                                            return err(e)
+                                        }
+                                        ok(sha) => {
+                                            return ok(SdfModel { nodes: out_nodes, parts: out_parts, sockets: out_sockets, groups: out_groups, recipe_sha256: sha })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } close list_free(take pid_to_rank)
+    } close list_free(take rank_entries)
+}
+
+pub fn model_group_count(m: read SdfModel) -> Int {
+    return list_len(read m.groups)
+}
+
+pub fn model_part_count(m: read SdfModel) -> Int {
+    return list_len(read m.parts)
+}
+
+pub fn model_group_at(m: read SdfModel, idx: Int) -> Result(SdfRigidGroup, SdfError) {
+    return map_err(list_get(read m.groups, idx), |_| => SdfError.UnknownHandle)
+}
+
+pub fn model_part_at(m: read SdfModel, idx: Int) -> Result(SdfPartMeta, SdfError) {
+    return map_err(list_get(read m.parts, idx), |_| => SdfError.UnknownHandle)
+}
+
+pub fn model_recipe_sha256(m: read SdfModel) -> Result(Bytes, SdfError) {
+    return map_err(bytes_clone(read m.recipe_sha256), |_| => SdfError.Oom)
+}
+
+pub fn model_socket_count(m: read SdfModel) -> Int {
+    return list_len(read m.sockets)
+}
+
+pub fn model_socket_at(m: read SdfModel, idx: Int) -> Result(SdfSocket, SdfError) {
+    return map_err(list_get(read m.sockets, idx), |_| => SdfError.UnknownSocket)
+}
+
+pub fn model_clone_nodes(m: read SdfModel) -> Result(List(SdfNode), SdfError) {
+    let nn = list_len(read m.nodes)
+    var out = try map_err(list_new(SdfNode, nn), |_| => SdfError.Oom)
+    for i in 0 .. nn {
+        match list_get(read m.nodes, i) {
+            err(_) => {
+                list_free(take out)
+                return err(SdfError.Oom)
+            }
+            ok(nd) => {
+                if not is_ok(list_push(inout out, nd)) {
+                    list_free(take out)
+                    return err(SdfError.Oom)
+                }
+            }
+        }
+    }
+    return ok(out)
+}
+
+pub fn model_find_socket(m: read SdfModel, name: read Bytes) -> Result(SdfSocket, SdfError) {
+    let n = list_len(read m.sockets)
+    for i in 0 .. n {
+        let sk = try map_err(list_get(read m.sockets, i), |_| => SdfError.Oom)
+        if bytes_eq(read sk.name, read name) {
+            return ok(sk)
+        }
+    }
+    return err(SdfError.UnknownSocket)
+}
+
+pub fn model_group_rest_pose(m: read SdfModel, group_id: Int) -> Result(RigidPose, SdfError) {
+    let g = try model_group_at(read m, group_id)
+    var local_pos = g.offset
+    var local_rot = g.rot
+    if bytes_len(read g.attach_socket) > 0 {
+        let sk = try model_find_socket(read m, read g.attach_socket)
+        local_pos = Geometry.vec3_add(sk.pos, Geometry.quat_rotate_vec3(sk.rot, g.offset))
+        local_rot = Geometry.quat_norm(Geometry.quat_mul(sk.rot, g.rot))
+    }
+    if g.parent_group_id < 0 {
+        return ok(RigidPose { pos: local_pos, rot: local_rot })
+    }
+    let parent_pose = try model_group_rest_pose(read m, g.parent_group_id)
+    let world_pos = Geometry.vec3_add(parent_pose.pos, Geometry.quat_rotate_vec3(parent_pose.rot, local_pos))
+    let world_rot = Geometry.quat_norm(Geometry.quat_mul(parent_pose.rot, local_rot))
+    return ok(RigidPose { pos: world_pos, rot: world_rot })
+}
+
+pub fn model_eval_dist(m: read SdfModel, root: Int, p: Vec3) -> Float64 {
+    return eval_dist(read m.nodes, root, p)
+}
+
+pub fn model_eval_sample(m: read SdfModel, root: Int, p: Vec3) -> SdfSample {
+    return eval_sample(read m.nodes, root, p)
+}
+
+test "sdf primitives booleans provenance relational placement and surface probe" {
+    with var b = try map_err(new_builder(), |_| => 1) {
+        let g0 = try map_err(begin_group(inout b, "body", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 2)
+        let m_stone = try map_err(make_material(0.7, 0.7, 0.7, 0.8, 0.0, 0.0, true), |_| => 3)
+        let m_glow = try map_err(make_material(0.1, 0.9, 1.0, 0.2, 0.1, 1.0, false), |_| => 4)
+        let base = try map_err(rounded_box(inout b, "arch/body", true, 2.0, 1.0, 1.0, 0.1, m_stone), |_| => 5)
+        let cutter = try map_err(cylinder(inout b, "", false, 0.8, 1.5, m_stone), |_| => 6)
+        let cut_rot = try map_err(rotate(inout b, cutter, Geometry.quat_from_axis_angle(Geometry.vec3(1.0, 0.0, 0.0), HALF_PI)), |_| => 7)
+        let cut_pos = try map_err(translate(inout b, cut_rot, Geometry.vec3(0.0, -0.5, 0.0)), |_| => 8)
+        let carved = try map_err(op_subtract(inout b, base, cut_pos), |_| => 9)
+        let cap0 = try map_err(rounded_box(inout b, "arch/keystone", true, 0.4, 0.3, 0.6, 0.05, m_glow), |_| => 10)
+        let cap = try map_err(on_top_of(inout b, cap0, carved, 0.0), |_| => 11)
+        let root = try map_err(op_smooth_union(inout b, carved, cap, 0.1), |_| => 12)
+        try map_err(set_group_root(inout b, g0, root), |_| => 13)
+        let hit_t = try map_err(probe_surface_axis(read b, carved, Geometry.vec3(0.0, -0.5, 0.0), Geometry.vec3(0.0, 1.0, 0.0), 0.0, 2.0), |_| => 14)
+        expect(float_abs(hit_t - 0.8) < 1.0e-3)
+        with m = try map_err(compile_model(read b), |_| => 15) {
+            let under_s = model_eval_sample(read m, root, Geometry.vec3(0.0, 0.3, 0.0))
+            let p_body = try map_err(model_part_at(read m, under_s.part_id), |_| => 16)
+            expect(bytes_eq(read p_body.path, "arch/body"))
+            let seam_s = model_eval_sample(read m, root, Geometry.vec3(0.0, 1.0, 0.0))
+            expect(seam_s.seam_runner_up != 0)
+            expect(seam_s.part_id != seam_s.seam_runner_up)
+        } close free_model(take m)
+    } close free_builder(take b)
+}
+
+test "sdf intersect provenance mirror_x and negative rejections" {
+    with var b = try map_err(new_builder(), |_| => 1) {
+        let g0 = try map_err(begin_group(inout b, "test_g", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 2)
+        let m = default_material()
+        let s1 = try map_err(sphere(inout b, "part/a", true, 1.0, m), |_| => 3)
+        expect(not is_ok(sphere(inout b, "part/a", true, 1.0, m)))
+        expect(not is_ok(uniform_scale(inout b, s1, 0.0)))
+        expect(not is_ok(uniform_scale(inout b, s1, -1.0)))
+        let s2_0 = try map_err(sphere(inout b, "part/b", true, 1.0, m), |_| => 4)
+        let s2 = try map_err(translate(inout b, s2_0, Geometry.vec3(1.0, 0.0, 0.0)), |_| => 5)
+        let inter = try map_err(op_intersect(inout b, s1, s2), |_| => 6)
+        let p_in_0 = try map_err(sphere(inout b, "wing/tip", true, 0.4, m), |_| => 7)
+        let p_in = try map_err(translate(inout b, p_in_0, Geometry.vec3(2.0, 0.0, 0.0)), |_| => 8)
+        let mir = try map_err(mirror_x(inout b, p_in, "_R", "_L"), |_| => 9)
+        let root = try map_err(op_union(inout b, inter, mir), |_| => 10)
+        try map_err(set_group_root(inout b, g0, root), |_| => 11)
+        with mdl = try map_err(compile_model(read b), |_| => 12) {
+            let ib = model_eval_sample(read mdl, inter, Geometry.vec3(1.0, 0.0, 0.0))
+            let pa = try map_err(model_part_at(read mdl, ib.part_id), |_| => 13)
+            expect(bytes_eq(read pa.path, "part/a"))
+            let left_w = model_eval_sample(read mdl, mir, Geometry.vec3(-2.0, 0.0, 0.0))
+            let pl = try map_err(model_part_at(read mdl, left_w.part_id), |_| => 14)
+            expect(bytes_eq(read pl.path, "wing/tip_L"))
+        } close free_model(take mdl)
+    } close free_builder(take b)
+    with var cyc = try map_err(new_builder(), |_| => 20) {
+        let g0 = try map_err(begin_group(inout cyc, "c", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 21)
+        let a = try map_err(sphere(inout cyc, "c/a", true, 1.0, default_material()), |_| => 22)
+        let t = try map_err(translate(inout cyc, a, Geometry.vec3(1.0, 0.0, 0.0)), |_| => 23)
+        try map_err(set_group_root(inout cyc, g0, t), |_| => 24)
+        let nd0 = try map_err(list_get(read cyc.nodes, a), |_| => 25)
+        let bad0 = SdfNode { op: OP_TRANSLATE, left: t, right: -1, part_id: nd0.part_id, part_rank: nd0.part_rank, p0: 0.0, p1: 0.0, p2: 0.0, p3: 0.0, v0: Geometry.vec3_zero(), rot: Geometry.quat_identity(), mat: nd0.mat, outer_aabb: nd0.outer_aabb, layout_box: nd0.layout_box }
+        try map_err(list_set(inout cyc.nodes, a, bad0), |_| => 26)
+        match compile_model(read cyc) {
+            ok(m) => {
+                free_model(take m)
+                expect(false)
+            }
+            err(e) => {
+                expect(Eq.eq(read e, read SdfError.CycleDetected))
+            }
+        }
+    } close free_builder(take cyc)
+}
+
+test "sdf rigid groups sockets radial array and remaining primitives" {
+    with var empty_b = try map_err(new_builder(), |_| => 1) {
+        match compile_model(read empty_b) {
+            ok(m) => {
+                free_model(take m)
+                expect(false)
+            }
+            err(e) => {
+                expect(Eq.eq(read e, read SdfError.EmptyModel))
+            }
+        }
+    } close free_builder(take empty_b)
+    with var b = try map_err(new_builder(), |_| => 2) {
+        let m = default_material()
+        let g0 = try map_err(begin_group(inout b, "torso", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()), |_| => 3)
+        let cap = try map_err(capsule(inout b, "torso/core", true, 0.4, 0.5, m), |_| => 4)
+        let cn0 = try map_err(cone(inout b, "torso/collar", true, 0.35, 0.2, 0.15, m), |_| => 5)
+        let cn = try map_err(on_top_of(inout b, cn0, cap, 0.0), |_| => 6)
+        let tor0 = try map_err(torus(inout b, "torso/ring", true, 0.3, 0.05, m), |_| => 7)
+        let tor = try map_err(centered_on(inout b, tor0, cap), |_| => 8)
+        let foot0 = try map_err(sphere(inout b, "torso/foot", true, 0.15, m), |_| => 9)
+        let foot = try map_err(under(inout b, foot0, cap, 0.0), |_| => 10)
+        let badge0 = try map_err(rounded_box(inout b, "torso/badge", true, 0.1, 0.1, 0.05, 0.02, m), |_| => 11)
+        let badge = try map_err(flush_front(inout b, badge0, cap, 0.0), |_| => 12)
+        let fin0 = try map_err(sphere(inout b, "torso/fin", true, 0.1, m), |_| => 13)
+        let fin1 = try map_err(translate(inout b, fin0, Geometry.vec3(0.45, 0.0, 0.0)), |_| => 14)
+        let fins = try map_err(radial_array(inout b, fin1, 3, Geometry.vec3(0.0, 1.0, 0.0)), |_| => 15)
+        let u1 = try map_err(op_union(inout b, cap, cn), |_| => 16)
+        let u2 = try map_err(op_union(inout b, u1, tor), |_| => 17)
+        let u3 = try map_err(op_union(inout b, u2, foot), |_| => 18)
+        let u4 = try map_err(op_union(inout b, u3, badge), |_| => 19)
+        let root0 = try map_err(op_union(inout b, u4, fins), |_| => 20)
+        try map_err(set_group_root(inout b, g0, root0), |_| => 21)
+        try map_err(add_socket(inout b, g0, "neck", Geometry.vec3(0.0, 1.2, 0.0), Geometry.quat_identity()), |_| => 22)
+        expect(not is_ok(add_socket(inout b, g0, "neck", Geometry.vec3_zero(), Geometry.quat_identity())))
+        let g1 = try map_err(begin_group(inout b, "head", g0, "neck", Geometry.vec3(0.0, 0.25, 0.0), Geometry.quat_identity()), |_| => 23)
+        let hd = try map_err(sphere(inout b, "head/skull", true, 0.25, m), |_| => 24)
+        try map_err(set_group_root(inout b, g1, hd), |_| => 25)
+        with mdl = try map_err(compile_model(read b), |_| => 26) {
+            expect(model_group_count(read mdl) == 2)
+            expect(model_socket_count(read mdl) == 1)
+            let p1 = try map_err(model_group_rest_pose(read mdl, g1), |_| => 27)
+            expect(float_abs(p1.pos.y - 1.45) < 1.0e-9)
+            let fin_s = model_eval_sample(read mdl, root0, Geometry.vec3(0.45, 0.0, 0.0))
+            let fin_meta = try map_err(model_part_at(read mdl, fin_s.part_id), |_| => 28)
+            expect(bytes_eq(read fin_meta.path, "torso/fin_0"))
+            let bad_s = model_eval_dist(read mdl, root0, Geometry.vec3(0.0, 0.0, 0.0))
+            expect(bad_s < 0.0)
+        } close free_model(take mdl)
+    } close free_builder(take b)
+}
