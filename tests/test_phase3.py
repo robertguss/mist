@@ -281,9 +281,13 @@ def test_mcp_stdio_session():
                 "mist_model_sheet",
                 "mist_model_export",
                 "mist_test",
+                "mist_pins_list",
+                "mist_pins_show",
+                "mist_pins_resolve",
             }
             assert set(names) == expected_tools
-            assert len(names) == 8
+            assert len(names) == 11
+            assert "mist_play" not in names
             for t in tools:
                 assert t["inputSchema"]["type"] == "object"
 
@@ -430,7 +434,7 @@ def test_mcp_stdio_session():
                         "jsonrpc": "2.0",
                         "id": 11,
                         "method": "tools/call",
-                        "params": {"name": "mist_pins_list", "arguments": {}},
+                        "params": {"name": "mist_play", "arguments": {}},
                     }
                 ),
             )
