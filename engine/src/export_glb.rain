@@ -1,0 +1,606 @@
+module ExportGlb
+
+import Geometry
+import Sdf
+import Mesher
+import ExportObj
+import Replay
+import std.Json
+import std.Math
+
+pub const GLB_MAGIC: Int = 1179937895
+pub const GLB_VERSION: Int = 2
+pub const GLB_CHUNK_JSON: Int = 1313821514
+pub const GLB_CHUNK_BIN: Int = 5130562
+pub const GLTF_COMPONENT_UNSIGNED_INT: Int = 5125
+pub const GLTF_COMPONENT_FLOAT: Int = 5126
+pub const GLTF_TARGET_ARRAY_BUFFER: Int = 34962
+pub const GLTF_TARGET_ELEMENT_ARRAY_BUFFER: Int = 34963
+pub const GLTF_MODE_TRIANGLES: Int = 4
+pub const GLB_CHUNK_FLUSH: Int = 49152
+
+wire(le) struct GlbHeaderWire {
+    magic: u32,
+    version: u32,
+    length: u32
+}
+
+wire(le) struct GlbChunkHeaderWire {
+    chunk_length: u32,
+    chunk_type: u32
+}
+
+wire(le) struct GlbVec3F32 {
+    x: f32,
+    y: f32,
+    z: f32
+}
+
+wire(le) struct GlbU32 {
+    v: u32
+}
+
+value struct GlbGroupPlan {
+    group_idx: Int,
+    vert_start: Int,
+    vert_count: Int,
+    tri_start: Int,
+    tri_count: Int,
+    pos_off: Int,
+    pos_len: Int,
+    norm_off: Int,
+    norm_len: Int,
+    col_off: Int,
+    col_len: Int,
+    idx_off: Int,
+    idx_len: Int,
+    min_x: Float64,
+    min_y: Float64,
+    min_z: Float64,
+    max_x: Float64,
+    max_y: Float64,
+    max_z: Float64
+}
+
+fn pad4(n: Int) -> Int {
+    let rem = n & 3
+    if rem == 0 {
+        return n
+    }
+    return n +% (4 -% rem)
+}
+
+fn round_vec3_f32(scratch: inout ByteBuf, v: Vec3) -> Result(Vec3, ExportError) {
+    buf_clear(inout scratch)
+    let w = GlbVec3F32 { x: Geometry.canon_f64(v.x), y: Geometry.canon_f64(v.y), z: Geometry.canon_f64(v.z) }
+    try map_err(wire_append(inout scratch, w), |_| => ExportError.Oom)
+    let sl = try map_err(buf_slice(read scratch, 0, wire_size(GlbVec3F32)), |_| => ExportError.MeshFailed)
+    let dec = try map_err(wire_decode(GlbVec3F32, sl), |_| => ExportError.MeshFailed)
+    return ok(Geometry.vec3(Geometry.canon_f64(dec.x), Geometry.canon_f64(dec.y), Geometry.canon_f64(dec.z)))
+}
+
+fn append_f64_json(out: inout ByteBuf, x: Float64) -> Result(Unit, ExportError) {
+    return map_err(buf_append_float(inout out, Geometry.canon_f64(x)), |_| => ExportError.Oom)
+}
+
+fn append_vec3_json(out: inout ByteBuf, x: Float64, y: Float64, z: Float64) -> Result(Unit, ExportError) {
+    try map_err(buf_push_byte(inout out, 91), |_| => ExportError.Oom)
+    try append_f64_json(inout out, x)
+    try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+    try append_f64_json(inout out, y)
+    try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+    try append_f64_json(inout out, z)
+    return map_err(buf_push_byte(inout out, 93), |_| => ExportError.Oom)
+}
+
+fn append_quat_json(out: inout ByteBuf, q: Quat) -> Result(Unit, ExportError) {
+    let nq = Geometry.quat_norm(q)
+    try map_err(buf_push_byte(inout out, 91), |_| => ExportError.Oom)
+    try append_f64_json(inout out, nq.x)
+    try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+    try append_f64_json(inout out, nq.y)
+    try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+    try append_f64_json(inout out, nq.z)
+    try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+    try append_f64_json(inout out, nq.w)
+    return map_err(buf_push_byte(inout out, 93), |_| => ExportError.Oom)
+}
+
+fn build_group_plans(model: read ExtractedModel, plans: inout List(GlbGroupPlan)) -> Result(Int, ExportError) {
+    let gn = Mesher.extracted_group_count(read model)
+    var bin_off = 0
+    with var scratch = try map_err(buf_new(16), |_| => ExportError.Oom) {
+        for gi in 0 .. gn {
+            let g = try map_err(Mesher.extracted_group_at(read model, gi), |_| => ExportError.MeshFailed)
+            if g.vert_count <= 0 or g.tri_count <= 0 {
+                continue
+            }
+            let pos_len = g.vert_count *% 12
+            let norm_len = g.vert_count *% 12
+            let col_len = g.vert_count *% 12
+            let idx_len = g.tri_count *% 12
+            let pos_off = bin_off
+            let norm_off = pos_off +% pos_len
+            let col_off = norm_off +% norm_len
+            let idx_off = col_off +% col_len
+            bin_off = idx_off +% idx_len
+            var min_x = 0.0
+            var min_y = 0.0
+            var min_z = 0.0
+            var max_x = 0.0
+            var max_y = 0.0
+            var max_z = 0.0
+            let vend = g.vert_start +% g.vert_count
+            for vi in g.vert_start .. vend {
+                let dv = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => ExportError.MeshFailed)
+                let qp = try round_vec3_f32(inout scratch, dv.pos)
+                if vi == g.vert_start {
+                    min_x = qp.x
+                    min_y = qp.y
+                    min_z = qp.z
+                    max_x = qp.x
+                    max_y = qp.y
+                    max_z = qp.z
+                } else {
+                    if qp.x < min_x {
+                        min_x = qp.x
+                    }
+                    if qp.y < min_y {
+                        min_y = qp.y
+                    }
+                    if qp.z < min_z {
+                        min_z = qp.z
+                    }
+                    if qp.x > max_x {
+                        max_x = qp.x
+                    }
+                    if qp.y > max_y {
+                        max_y = qp.y
+                    }
+                    if qp.z > max_z {
+                        max_z = qp.z
+                    }
+                }
+            }
+            let gp = GlbGroupPlan { group_idx: gi, vert_start: g.vert_start, vert_count: g.vert_count, tri_start: g.tri_start, tri_count: g.tri_count, pos_off: pos_off, pos_len: pos_len, norm_off: norm_off, norm_len: norm_len, col_off: col_off, col_len: col_len, idx_off: idx_off, idx_len: idx_len, min_x: min_x, min_y: min_y, min_z: min_z, max_x: max_x, max_y: max_y, max_z: max_z }
+            _ = try map_err(list_push(inout plans, gp), |_| => ExportError.Oom)
+        }
+    } close buf_free(take scratch)
+    return ok(bin_off)
+}
+
+fn append_buffer_view_json(out: inout ByteBuf, byte_offset: Int, byte_length: Int, target: Int, need_comma: Bool) -> Result(Unit, ExportError) {
+    if need_comma {
+        try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+    }
+    try map_err(buf_append_slice(inout out, str_slice("{\"buffer\":0,\"byteOffset\":")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout out, byte_offset), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice(",\"byteLength\":")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout out, byte_length), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice(",\"target\":")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout out, target), |_| => ExportError.Oom)
+    return map_err(buf_push_byte(inout out, 125), |_| => ExportError.Oom)
+}
+
+fn build_gltf_json_chunk(model: read ExtractedModel, plans: read List(GlbGroupPlan), bin_padded_len: Int, out: inout ByteBuf) -> Result(Unit, ExportError) {
+    let pn = list_len(read plans)
+    try map_err(buf_append_slice(inout out, str_slice("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Mist 0.1.0-dev\"},\"scene\":0,\"scenes\":[{\"nodes\":[")), |_| => ExportError.Oom)
+    for i in 0 .. pn {
+        if i > 0 {
+            try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+        }
+        try map_err(buf_append_int(inout out, i), |_| => ExportError.Oom)
+    }
+    try map_err(buf_append_slice(inout out, str_slice("]}],\"nodes\":[")), |_| => ExportError.Oom)
+    for i in 0 .. pn {
+        if i > 0 {
+            try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+        }
+        let gp = try map_err(list_get(read plans, i), |_| => ExportError.MeshFailed)
+        let g = try map_err(Mesher.extracted_group_at(read model, gp.group_idx), |_| => ExportError.MeshFailed)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":")), |_| => ExportError.Oom)
+        try map_err(Replay.append_json_escaped(inout out, read g.name), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"mesh\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, i), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"translation\":")), |_| => ExportError.Oom)
+        try append_vec3_json(inout out, g.offset.x, g.offset.y, g.offset.z)
+        try map_err(buf_append_slice(inout out, str_slice(",\"rotation\":")), |_| => ExportError.Oom)
+        try append_quat_json(inout out, g.rot)
+        try map_err(buf_push_byte(inout out, 125), |_| => ExportError.Oom)
+    }
+    try map_err(buf_append_slice(inout out, str_slice("],\"materials\":[{\"name\":\"mist_vertex_color\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1.0,1.0,1.0,1.0],\"metallicFactor\":0.1,\"roughnessFactor\":0.65}}],\"meshes\":[")), |_| => ExportError.Oom)
+    for i in 0 .. pn {
+        if i > 0 {
+            try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+        }
+        let gp = try map_err(list_get(read plans, i), |_| => ExportError.MeshFailed)
+        let g = try map_err(Mesher.extracted_group_at(read model, gp.group_idx), |_| => ExportError.MeshFailed)
+        let base_acc = i *% 4
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":")), |_| => ExportError.Oom)
+        try map_err(Replay.append_json_escaped(inout out, read g.name), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"primitives\":[{\"mode\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, GLTF_MODE_TRIANGLES), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"material\":0,\"attributes\":{\"POSITION\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, base_acc), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"NORMAL\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, base_acc +% 1), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"COLOR_0\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, base_acc +% 2), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("},\"indices\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, base_acc +% 3), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("}]}")), |_| => ExportError.Oom)
+    }
+    try map_err(buf_append_slice(inout out, str_slice("],\"buffers\":[{\"byteLength\":")), |_| => ExportError.Oom)
+    try map_err(buf_append_int(inout out, bin_padded_len), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice("}],\"bufferViews\":[")), |_| => ExportError.Oom)
+    for i in 0 .. pn {
+        let gp = try map_err(list_get(read plans, i), |_| => ExportError.MeshFailed)
+        try append_buffer_view_json(inout out, gp.pos_off, gp.pos_len, GLTF_TARGET_ARRAY_BUFFER, i > 0)
+        try append_buffer_view_json(inout out, gp.norm_off, gp.norm_len, GLTF_TARGET_ARRAY_BUFFER, true)
+        try append_buffer_view_json(inout out, gp.col_off, gp.col_len, GLTF_TARGET_ARRAY_BUFFER, true)
+        try append_buffer_view_json(inout out, gp.idx_off, gp.idx_len, GLTF_TARGET_ELEMENT_ARRAY_BUFFER, true)
+    }
+    try map_err(buf_append_slice(inout out, str_slice("],\"accessors\":[")), |_| => ExportError.Oom)
+    for i in 0 .. pn {
+        if i > 0 {
+            try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
+        }
+        let gp = try map_err(list_get(read plans, i), |_| => ExportError.MeshFailed)
+        let bv = i *% 4
+        try map_err(buf_append_slice(inout out, str_slice("{\"bufferView\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, bv), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"componentType\":5126,\"count\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, gp.vert_count), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"VEC3\",\"min\":")), |_| => ExportError.Oom)
+        try append_vec3_json(inout out, gp.min_x, gp.min_y, gp.min_z)
+        try map_err(buf_append_slice(inout out, str_slice(",\"max\":")), |_| => ExportError.Oom)
+        try append_vec3_json(inout out, gp.max_x, gp.max_y, gp.max_z)
+        try map_err(buf_append_slice(inout out, str_slice("},{\"bufferView\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, bv +% 1), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"componentType\":5126,\"count\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, gp.vert_count), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"VEC3\"},{\"bufferView\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, bv +% 2), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"componentType\":5126,\"count\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, gp.vert_count), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"VEC3\"},{\"bufferView\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, bv +% 3), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"componentType\":5125,\"count\":")), |_| => ExportError.Oom)
+        try map_err(buf_append_int(inout out, gp.tri_count *% 3), |_| => ExportError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"SCALAR\"}")), |_| => ExportError.Oom)
+    }
+    try map_err(buf_append_slice(inout out, str_slice("]}")), |_| => ExportError.Oom)
+    let pad_target = pad4(buf_len(read out))
+    while buf_len(read out) < pad_target {
+        try map_err(buf_push_byte(inout out, 32), |_| => ExportError.Oom)
+    }
+    return ok(())
+}
+
+fn flush_if_ready(chunk: inout ByteBuf, total_written: inout Int, write_fn: fn(read ByteBuf) -> Result(Int, Int)) -> Result(Unit, ExportError) {
+    if buf_len(read chunk) >= GLB_CHUNK_FLUSH {
+        let w = try ExportObj.drain_buf_with(inout chunk, write_fn)
+        total_written = total_written +% w
+    }
+    return ok(())
+}
+
+pub fn stream_glb_with(model: read ExtractedModel, write_fn: fn(read ByteBuf) -> Result(Int, Int)) -> Result(ObjExportStats, ExportError) {
+    let gn = Mesher.extracted_group_count(read model)
+    let vn = Mesher.extracted_vert_count(read model)
+    let tn = Mesher.extracted_tri_count(read model)
+    let bounds = try map_err(Mesher.extracted_rest_bounds(read model), |_| => ExportError.MeshFailed)
+    with var plans = try map_err(list_new(GlbGroupPlan, gn +% 1), |_| => ExportError.Oom) {
+        let bin_raw_len = try build_group_plans(read model, inout plans)
+        if list_len(read plans) == 0 or bin_raw_len <= 0 {
+            return err(ExportError.MeshFailed)
+        }
+        let bin_padded_len = pad4(bin_raw_len)
+        with var json_buf = try map_err(buf_new(2048), |_| => ExportError.Oom) {
+            try build_gltf_json_chunk(read model, read plans, bin_padded_len, inout json_buf)
+            let json_len = buf_len(read json_buf)
+            let total_len = 12 +% 8 +% json_len +% 8 +% bin_padded_len
+            if json_len <= 0 or json_len > 4294967295 or bin_padded_len <= 0 or bin_padded_len > 4294967295 or total_len <= 0 or total_len > 4294967295 {
+                return err(ExportError.MeshFailed)
+            }
+            with var chunk = try map_err(buf_new(65536), |_| => ExportError.Oom) {
+                var total_written = 0
+                try map_err(wire_append(inout chunk, GlbHeaderWire { magic: GLB_MAGIC, version: GLB_VERSION, length: total_len }), |_| => ExportError.Oom)
+                try map_err(wire_append(inout chunk, GlbChunkHeaderWire { chunk_length: json_len, chunk_type: GLB_CHUNK_JSON }), |_| => ExportError.Oom)
+                var j_off = 0
+                while j_off < json_len {
+                    var step = json_len -% j_off
+                    if step > 16384 {
+                        step = 16384
+                    }
+                    let jsl = try map_err(buf_slice(read json_buf, j_off, step), |_| => ExportError.Oom)
+                    try map_err(buf_append_slice(inout chunk, jsl), |_| => ExportError.Oom)
+                    j_off = j_off +% step
+                    try flush_if_ready(inout chunk, inout total_written, write_fn)
+                }
+                try map_err(wire_append(inout chunk, GlbChunkHeaderWire { chunk_length: bin_padded_len, chunk_type: GLB_CHUNK_BIN }), |_| => ExportError.Oom)
+                let pn = list_len(read plans)
+                for pi in 0 .. pn {
+                    let gp = try map_err(list_get(read plans, pi), |_| => ExportError.MeshFailed)
+                    let vend = gp.vert_start +% gp.vert_count
+                    for vi in gp.vert_start .. vend {
+                        let dv = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => ExportError.MeshFailed)
+                        try map_err(wire_append(inout chunk, GlbVec3F32 { x: Geometry.canon_f64(dv.pos.x), y: Geometry.canon_f64(dv.pos.y), z: Geometry.canon_f64(dv.pos.z) }), |_| => ExportError.Oom)
+                        try flush_if_ready(inout chunk, inout total_written, write_fn)
+                    }
+                    for vi in gp.vert_start .. vend {
+                        let dv = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => ExportError.MeshFailed)
+                        let un = Geometry.safe_norm3(dv.normal, Geometry.vec3(0.0, 1.0, 0.0))
+                        try map_err(wire_append(inout chunk, GlbVec3F32 { x: Geometry.canon_f64(un.x), y: Geometry.canon_f64(un.y), z: Geometry.canon_f64(un.z) }), |_| => ExportError.Oom)
+                        try flush_if_ready(inout chunk, inout total_written, write_fn)
+                    }
+                    for vi in gp.vert_start .. vend {
+                        let dv = try map_err(Mesher.extracted_vert_at(read model, vi), |_| => ExportError.MeshFailed)
+                        let cr = Math.clamp(Geometry.canon_f64(dv.color.r), 0.0, 1.0)
+                        let cg = Math.clamp(Geometry.canon_f64(dv.color.g), 0.0, 1.0)
+                        let cb = Math.clamp(Geometry.canon_f64(dv.color.b), 0.0, 1.0)
+                        try map_err(wire_append(inout chunk, GlbVec3F32 { x: cr, y: cg, z: cb }), |_| => ExportError.Oom)
+                        try flush_if_ready(inout chunk, inout total_written, write_fn)
+                    }
+                    let tend = gp.tri_start +% gp.tri_count
+                    for ti in gp.tri_start .. tend {
+                        let tr = try map_err(Mesher.extracted_tri_at(read model, ti), |_| => ExportError.MeshFailed)
+                        let la = tr.a -% gp.vert_start
+                        let lb = tr.b -% gp.vert_start
+                        let lc = tr.c -% gp.vert_start
+                        if la < 0 or la >= gp.vert_count or lb < 0 or lb >= gp.vert_count or lc < 0 or lc >= gp.vert_count {
+                            return err(ExportError.MeshFailed)
+                        }
+                        if la > 4294967295 or lb > 4294967295 or lc > 4294967295 {
+                            return err(ExportError.MeshFailed)
+                        }
+                        try map_err(wire_append(inout chunk, GlbU32 { v: la }), |_| => ExportError.Oom)
+                        try map_err(wire_append(inout chunk, GlbU32 { v: lb }), |_| => ExportError.Oom)
+                        try map_err(wire_append(inout chunk, GlbU32 { v: lc }), |_| => ExportError.Oom)
+                        try flush_if_ready(inout chunk, inout total_written, write_fn)
+                    }
+                }
+                let pad_zero = bin_padded_len -% bin_raw_len
+                for _z in 0 .. pad_zero {
+                    try map_err(buf_push_byte(inout chunk, 0), |_| => ExportError.Oom)
+                }
+                let tail = try ExportObj.drain_buf_with(inout chunk, write_fn)
+                total_written = total_written +% tail
+                if total_written != total_len {
+                    return err(ExportError.Io)
+                }
+                return ok(ObjExportStats { bytes_written: total_written, groups: pn, verts: vn, tris: tn, bounds: bounds })
+            } close buf_free(take chunk)
+        } close buf_free(take json_buf)
+    } close list_free(take plans)
+}
+
+pub fn export_glb_file(path: read Bytes, model: read ExtractedModel) -> Result(ObjExportStats, ExportError) with Files {
+    if bytes_len(read path) == 0 {
+        return err(ExportError.InvalidPath)
+    }
+    with f = try map_err(file_open(read path, 1), |c| {
+        if c == 2 {
+            return ExportError.Oom
+        }
+        return ExportError.Io
+    }) {
+        let stats = try stream_glb_with(read model, |b| => file_write_chunk(read f, read b))
+        try map_err(file_sync_fd(read f), |c| {
+            if c == 2 {
+                return ExportError.Oom
+            }
+            return ExportError.Io
+        })
+        return ok(stats)
+    } close file_close(take f)
+}
+
+test "export_glb two-pass streaming alignment short-write parity stall rejection and mock file write" {
+    handle Files with MockFiles {
+        match Sdf.new_builder() {
+            err(_) => {
+                expect(sim_is_active())
+            }
+            ok(sb0) => {
+                with var sb = sb0 {
+                    let mat = Sdf.default_material()
+                    match Sdf.begin_group(inout sb, "base", -1, "", Geometry.vec3(0.0, 0.5, 0.0), Geometry.quat_identity()) {
+                        err(_) => {
+                            expect(sim_is_active())
+                        }
+                        ok(g0) => {
+                            match Sdf.sphere(inout sb, "base/core", true, 1.0, mat) {
+                                err(_) => {
+                                    expect(sim_is_active())
+                                }
+                                ok(sp) => {
+                                    if is_ok(Sdf.set_group_root(inout sb, g0, sp)) {
+                                        match Sdf.compile_model(read sb) {
+                                            err(_) => {
+                                                expect(sim_is_active())
+                                            }
+                                            ok(mdl0) => {
+                                                with mdl = mdl0 {
+                                                    match Mesher.extract_model(read mdl, GRID_SIM, 4) {
+                                                        err(_) => {
+                                                            expect(sim_is_active())
+                                                        }
+                                                        ok(em0) => {
+                                                            with em = em0 {
+                                                                match buf_new(4096) {
+                                                                    err(_) => {
+                                                                        expect(sim_is_active())
+                                                                    }
+                                                                    ok(full0) => {
+                                                                        with var full_out = full0 {
+                                                                            match stream_glb_with(read em, |b| {
+                                                                                let n = buf_len(read b)
+                                                                                match buf_slice(read b, 0, n) {
+                                                                                    ok(sl) => {
+                                                                                        match buf_append_slice(inout full_out, sl) {
+                                                                                            ok(_) => {
+                                                                                                return ok(n)
+                                                                                            }
+                                                                                            err(_) => {
+                                                                                                return err(2)
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                    err(_) => {
+                                                                                        return err(2)
+                                                                                    }
+                                                                                }
+                                                                            }) {
+                                                                                err(e) => {
+                                                                                    expect(sim_is_active())
+                                                                                    expect(Eq.eq(read e, read ExportError.Oom))
+                                                                                }
+                                                                                ok(st1) => {
+                                                                                    expect_eq(st1.bytes_written, buf_len(read full_out))
+                                                                                    expect_eq(st1.bytes_written & 3, 0)
+                                                                                    expect_eq(st1.groups, 1)
+                                                                                    match buf_slice(read full_out, 0, 12) {
+                                                                                        ok(hsl) => {
+                                                                                            match wire_decode(GlbHeaderWire, hsl) {
+                                                                                                ok(hdr) => {
+                                                                                                    expect_eq(hdr.magic, GLB_MAGIC)
+                                                                                                    expect_eq(hdr.version, GLB_VERSION)
+                                                                                                    expect_eq(hdr.length, st1.bytes_written)
+                                                                                                }
+                                                                                                err(_) => {
+                                                                                                    expect(false)
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                        err(_) => {
+                                                                                            expect(false)
+                                                                                        }
+                                                                                    }
+                                                                                    match buf_slice(read full_out, 12, 8) {
+                                                                                        ok(c0sl) => {
+                                                                                            match wire_decode(GlbChunkHeaderWire, c0sl) {
+                                                                                                ok(ch0) => {
+                                                                                                    expect_eq(ch0.chunk_type, GLB_CHUNK_JSON)
+                                                                                                    expect_eq(ch0.chunk_length & 3, 0)
+                                                                                                    match buf_slice(read full_out, 20, ch0.chunk_length) {
+                                                                                                        ok(jsl) => {
+                                                                                                            match Json.parse(jsl) {
+                                                                                                                ok(jdoc0) => {
+                                                                                                                    with jdoc = jdoc0 {
+                                                                                                                        expect(Json.root_idx(read jdoc) >= 0)
+                                                                                                                    } close Json.free_doc(take jdoc)
+                                                                                                                }
+                                                                                                                err(je) => {
+                                                                                                                    expect(sim_is_active() and Eq.eq(read je, read JsonError.Oom))
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                        err(_) => {
+                                                                                                            expect(false)
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                                err(_) => {
+                                                                                                    expect(false)
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                        err(_) => {
+                                                                                            expect(false)
+                                                                                        }
+                                                                                    }
+                                                                                    match buf_new(4096) {
+                                                                                        err(_) => {
+                                                                                            expect(sim_is_active())
+                                                                                        }
+                                                                                        ok(sh0) => {
+                                                                                            with var short_out = sh0 {
+                                                                                                match stream_glb_with(read em, |b| {
+                                                                                                    var n = buf_len(read b)
+                                                                                                    if n > 17 {
+                                                                                                        n = 17
+                                                                                                    }
+                                                                                                    match buf_slice(read b, 0, n) {
+                                                                                                        ok(sl) => {
+                                                                                                            match buf_append_slice(inout short_out, sl) {
+                                                                                                                ok(_) => {
+                                                                                                                    return ok(n)
+                                                                                                                }
+                                                                                                                err(_) => {
+                                                                                                                    return err(2)
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                        err(_) => {
+                                                                                                            return err(2)
+                                                                                                        }
+                                                                                                    }
+                                                                                                }) {
+                                                                                                    err(e2) => {
+                                                                                                        expect(sim_is_active())
+                                                                                                        expect(Eq.eq(read e2, read ExportError.Oom))
+                                                                                                    }
+                                                                                                    ok(st2) => {
+                                                                                                        expect_eq(st2.bytes_written, st1.bytes_written)
+                                                                                                        match buf_slice(read full_out, 0, st1.bytes_written) {
+                                                                                                            ok(s1) => {
+                                                                                                                match buf_slice(read short_out, 0, st2.bytes_written) {
+                                                                                                                    ok(s2) => {
+                                                                                                                        expect(slice_eq(s1, s2))
+                                                                                                                    }
+                                                                                                                    err(_) => {
+                                                                                                                        expect(false)
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            }
+                                                                                                            err(_) => {
+                                                                                                                expect(false)
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            } close buf_free(take short_out)
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        } close buf_free(take full_out)
+                                                                    }
+                                                                }
+                                                                match stream_glb_with(read em, |_| => ok(0)) {
+                                                                    ok(_) => {
+                                                                        expect(false)
+                                                                    }
+                                                                    err(se) => {
+                                                                        expect(Eq.eq(read se, read ExportError.ShortWriteStall) or (sim_is_active() and Eq.eq(read se, read ExportError.Oom)))
+                                                                    }
+                                                                }
+                                                                match export_glb_file("/out.glb", read em) {
+                                                                    err(fe) => {
+                                                                        expect(sim_is_active())
+                                                                        expect(Eq.eq(read fe, read ExportError.Oom) or Eq.eq(read fe, read ExportError.Io))
+                                                                    }
+                                                                    ok(fst) => {
+                                                                        expect(fst.bytes_written > 100)
+                                                                        expect_eq(fst.bytes_written & 3, 0)
+                                                                    }
+                                                                }
+                                                            } close Mesher.free_extracted_model(take em)
+                                                        }
+                                                    }
+                                                } close Sdf.free_model(take mdl)
+                                            }
+                                        }
+                                    } else {
+                                        expect(sim_is_active())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } close Sdf.free_builder(take sb)
+            }
+        }
+    }
+}

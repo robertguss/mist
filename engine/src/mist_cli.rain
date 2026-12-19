@@ -373,7 +373,7 @@ pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCli
             if kind == CMD_MODEL_EXPORT {
                 match Cli.get_option_with(read argv, read vopts, "--format") {
                     ok(fv) => {
-                        if not bytes_eq(read fv, "obj") {
+                        if not bytes_eq(read fv, "obj") and not bytes_eq(read fv, "glb") {
                             return err(MistCliError.CliUsage)
                         }
                         req.export_format = fv
@@ -834,6 +834,28 @@ test "mist_cli parses phase 1 through 3 commands and rejects invalid flags" {
                             expect_eq(req.model_workers, 4)
                             expect(bytes_eq(read req.scene_path, "scenes/island.scene.json"))
                             expect(bytes_eq(read req.out_path, "/tmp/out.png"))
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+    match list_new(Bytes, 12) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a4) => {
+            with var argv = a4 {
+                if is_ok(list_push(inout argv, "model")) and is_ok(list_push(inout argv, "export")) and is_ok(list_push(inout argv, "1")) and is_ok(list_push(inout argv, "--format")) and is_ok(list_push(inout argv, "glb")) and is_ok(list_push(inout argv, "--out")) and is_ok(list_push(inout argv, "/tmp/m.glb")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(req) => {
+                            expect_eq(req.kind, CMD_MODEL_EXPORT)
+                            expect_eq(req.model_id, 1)
+                            expect(bytes_eq(read req.export_format, "glb"))
+                            expect(bytes_eq(read req.out_path, "/tmp/m.glb"))
                         }
                         err(e) => {
                             expect(Eq.eq(read e, read MistCliError.Oom))

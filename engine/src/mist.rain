@@ -8,6 +8,7 @@ import Sdf
 import Mesher
 import Picking
 import ExportObj
+import ExportGlb
 import RenderPacket
 import Png
 import RenderCpu
@@ -1797,18 +1798,33 @@ pub fn format_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Bytes
             } close buf_free(take b)
         } close free_extracted_model(take mesh)
     }
-    with cached = try map_err(ExportObj.load_or_extract_cached(".mist/cache", read mdl, req.model_res, req.model_workers, not req.no_cache), map_export_err) {
-        let stats = try map_err(ExportObj.export_cached_obj_file(read req.out_path, read cached), map_export_err)
-        let rsha = try map_err(ExportObj.cached_recipe_sha256(read cached), map_export_err)
-        let msha = try map_err(ExportObj.cached_mesh_sha256(read cached), map_export_err)
-        let ckey = try map_err(ExportObj.cached_key(read cached), map_export_err)
+    let cached = try map_err(ExportObj.load_or_extract_cached(".mist/cache", read mdl, req.model_res, req.model_workers, not req.no_cache), map_export_err)
+    let chit = ExportObj.cached_hit(read cached)
+    let ckey_r = ExportObj.cached_key(read cached)
+    let rsha_r = ExportObj.cached_recipe_sha256(read cached)
+    let msha_r = ExportObj.cached_mesh_sha256(read cached)
+    with mesh = ExportObj.take_cached_model(take cached) {
+        let ckey = try map_err(ckey_r, map_export_err)
+        let rsha = try map_err(rsha_r, map_export_err)
+        let msha = try map_err(msha_r, map_export_err)
+        let is_glb = bytes_eq(read req.export_format, "glb")
+        var stats = ObjExportStats { bytes_written: 0, groups: 0, verts: 0, tris: 0, bounds: Aabb { min: Geometry.vec3_zero(), max: Geometry.vec3_zero() } }
+        if is_glb {
+            stats = try map_err(ExportGlb.export_glb_file(read req.out_path, read mesh), map_export_err)
+        } else {
+            stats = try map_err(ExportObj.export_obj_file(read req.out_path, read mesh), map_export_err)
+        }
         with var b = try map_err(buf_new(512), |_| => MistError.Oom) {
             try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"model_id\":")), |_| => MistError.Oom)
             try map_err(buf_append_int(inout b, req.model_id), |_| => MistError.Oom)
-            try map_err(buf_append_slice(inout b, str_slice(",\"format\":\"obj\",\"out\":")), |_| => MistError.Oom)
+            if is_glb {
+                try map_err(buf_append_slice(inout b, str_slice(",\"format\":\"glb\",\"out\":")), |_| => MistError.Oom)
+            } else {
+                try map_err(buf_append_slice(inout b, str_slice(",\"format\":\"obj\",\"out\":")), |_| => MistError.Oom)
+            }
             try map_err(Replay.append_json_escaped(inout b, read req.out_path), map_replay_err)
             try map_err(buf_append_slice(inout b, str_slice(",\"cache_hit\":")), |_| => MistError.Oom)
-            if ExportObj.cached_hit(read cached) {
+            if chit {
                 try map_err(buf_append_slice(inout b, str_slice("true")), |_| => MistError.Oom)
             } else {
                 try map_err(buf_append_slice(inout b, str_slice("false")), |_| => MistError.Oom)
@@ -1837,7 +1853,7 @@ pub fn format_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Bytes
             let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
             return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
         } close buf_free(take b)
-    } close ExportObj.free_cached_extract(take cached)
+    } close free_extracted_model(take mesh)
 }
 
 pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, MistError) with Stdio, Files {
