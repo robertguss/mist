@@ -3,6 +3,7 @@ module Game
 import mist.Mist
 import models.Robot
 import models.StoneArch
+import models.Props
 
 pub linear struct CourierGame {
     score: Int,
@@ -165,6 +166,12 @@ pub fn courier_build_model(app: read CourierGame, model_id: Int, out: inout SdfB
     }
     if model_id == 2 {
         return StoneArch.build_stone_arch(inout out)
+    }
+    if model_id == 3 {
+        return Props.build_platform(inout out)
+    }
+    if model_id == 4 {
+        return Props.build_beacon(inout out)
     }
     return err(MistError.ModelInvalid)
 }

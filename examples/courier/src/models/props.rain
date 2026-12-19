@@ -1,0 +1,34 @@
+module Props
+
+import mist.Mist
+
+pub fn build_platform(out: inout SdfBuilder) -> Result(Unit, MistError) {
+    let m_top = try Mist.sdf_material(0.76, 0.73, 0.67, 0.80, 0.0, 0.0, true)
+    let m_base = try Mist.sdf_material(0.46, 0.48, 0.52, 0.82, 0.05, 0.0, true)
+    let id_q = Mist.quat_identity()
+    let g0 = try Mist.sdf_begin_group(inout out, "platform", -1, "", Mist.vec3_zero(), id_q)
+    let deck = try Mist.sdf_rounded_box(inout out, "platform/deck", true, 1.50, 0.30, 1.20, 0.06, m_top)
+    let trim0 = try Mist.sdf_rounded_box(inout out, "platform/under_trim", true, 1.15, 0.28, 0.90, 0.06, m_base)
+    let trim = try Mist.sdf_under(inout out, trim0, deck, -0.08)
+    let root = try Mist.sdf_union(inout out, deck, trim)
+    try Mist.sdf_set_group_root(inout out, g0, root)
+    return ok(())
+}
+
+pub fn build_beacon(out: inout SdfBuilder) -> Result(Unit, MistError) {
+    let m_stone = try Mist.sdf_material(0.58, 0.60, 0.64, 0.78, 0.05, 0.0, true)
+    let m_glow = try Mist.sdf_material(0.18, 0.88, 0.96, 0.15, 0.10, 1.0, true)
+    let id_q = Mist.quat_identity()
+    let rot_z180 = Mist.quat_from_axis_angle(Mist.vec3(0.0, 0.0, 1.0), 3.141592653589793)
+    let g0 = try Mist.sdf_begin_group(inout out, "beacon", -1, "", Mist.vec3_zero(), id_q)
+    let ped = try Mist.sdf_cylinder(inout out, "beacon/pedestal", true, 0.55, 0.35, m_stone)
+    let top_c0 = try Mist.sdf_cone(inout out, "beacon/crystal_top", true, 0.36, 0.06, 0.42, m_glow)
+    let top_c = try Mist.sdf_on_top_of(inout out, top_c0, ped, 0.25)
+    let bot_c0 = try Mist.sdf_cone(inout out, "beacon/crystal_bot", true, 0.36, 0.06, 0.32, m_glow)
+    let bot_c1 = try Mist.sdf_rotate(inout out, bot_c0, rot_z180)
+    let bot_c = try Mist.sdf_under(inout out, bot_c1, top_c, -0.06)
+    let crystal = try Mist.sdf_union(inout out, top_c, bot_c)
+    let root = try Mist.sdf_union(inout out, ped, crystal)
+    try Mist.sdf_set_group_root(inout out, g0, root)
+    return ok(())
+}
