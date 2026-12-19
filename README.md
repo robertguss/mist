@@ -2,7 +2,7 @@
 
 **An AI-agent-first, deterministic 3D game engine written in pure [Rain `0.11.0`](https://github.com/robertguss/rain)—with baked-in procedural SDF/CSG 3D modeling and Figma/Vercel-style Spatial Review Pins.**
 
-> **Status:** `0.1.0-dev` (Phase 1 complete — two-package `GameApp` harness, `bin/mist` launcher, `Geometry`, generational `Ecs`, `Replay` digests/snapshots/field-level diffing, `Scene` loader/hot-reload staging, and `examples/courier/` skeleton verified on Rain `0.11.0`). Procedural SDF/Mesher, CPU rasterizer, physics, MCP server, and WebGL2 Review Pins are planned for Phases 2A–5; see [`DESIGN.md`](DESIGN.md) and [`docs/roadmap.md`](docs/roadmap.md).
+> **Status:** `0.1.0-dev` (Phases 1 & 2A complete — two-package `GameApp` harness, `bin/mist` launcher, `Geometry`, generational `Ecs`, `Replay` digests/snapshots/field-level diffing, `Scene` loader, pure-Rain `Sdf` procedural modeler, parallel 4-worker Manifold Surface Nets `Mesher` with half-edge + feature-coverage gates, `Picking`, streaming `ExportObj` + `.mist/cache/`, and *Courier* robot + stone arch verified on Rain `0.11.0`). CPU rasterizer/PNG sheets, physics, MCP server, and WebGL2 Review Pins are planned for Phases 2B–5; see [`DESIGN.md`](DESIGN.md) and [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Planned Architecture (`v0.1.0` Target)
 
@@ -15,7 +15,7 @@
 
 - [Rain `0.11.0`](https://github.com/robertguss/rain) (`clang`, `ar`, `python3 3.11+`) on macOS (Apple Silicon) or Linux.
 
-## What Works Today (Phase 1)
+## What Works Today (Phases 1 & 2A)
 
 ```bash
 ./bin/mist check engine
@@ -24,9 +24,15 @@
 ./bin/mist test examples/courier --json
 ./bin/mist --project examples/courier step scenes/island.scene.json --ticks 60 --json
 ./bin/mist --project examples/courier inspect player --scene scenes/island.scene.json --at 60 --json
+./bin/mist --project examples/courier model check 1 --res preview --workers 4 --json
+./bin/mist --project examples/courier model check 2 --res preview --workers 4 --json
+./bin/mist --project examples/courier model export 1 --format obj --out /tmp/courier_robot.obj --json
 python3 tests/test_phase1.py
+python3 tests/test_phase2a.py
 
 (cd engine && rain check --forbid-comments src/mist.rain && rain format --check --forbid-comments && rain test --sanitize)
+(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/mesher.rain)
+(cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/export_obj.rain)
 (cd engine && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/replay.rain)
 (cd examples/courier && rain check --forbid-comments && rain test --sanitize && rain audit --json --forbid-comments src/main.rain)
 (cd examples/courier && rain sim --jobs 4 --seeds 50 --max-events 65536 --max-file-bytes 4194304 --faults oom,files --sanitize src/main.rain)
