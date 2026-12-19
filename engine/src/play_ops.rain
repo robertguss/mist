@@ -648,16 +648,23 @@ pub fn write_history_tape_file(path: read Bytes, pin_id: read Bytes, scene_path:
     } close list_free(take runs)
 }
 
+fn map_json_err(e: JsonError) -> PlayOpsError {
+    if Eq.eq(read e, read JsonError.Oom) {
+        return PlayOpsError.Oom
+    }
+    return PlayOpsError.InvalidJson
+}
+
 fn j_opt_str(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: read Bytes) -> Result(Bytes, PlayOpsError) {
     match Json.obj_get(read doc, obj, read key) {
         err(e) => {
             if Eq.eq(read e, read JsonError.NotFound) {
                 return map_err(bytes_clone(read def_v), |_| => PlayOpsError.Oom)
             }
-            return err(PlayOpsError.InvalidJson)
+            return err(map_json_err(e))
         }
         ok(idx) => {
-            let v = try map_err(Json.get_node(read doc, idx), |_| => PlayOpsError.InvalidJson)
+            let v = try map_err(Json.get_node(read doc, idx), |e| => map_json_err(e))
             match v {
                 JsonVal.JStr(s) => {
                     return ok(s)
@@ -676,10 +683,10 @@ fn j_opt_int(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: Int) -> Result
             if Eq.eq(read e, read JsonError.NotFound) {
                 return ok(def_v)
             }
-            return err(PlayOpsError.InvalidJson)
+            return err(map_json_err(e))
         }
         ok(idx) => {
-            let v = try map_err(Json.get_node(read doc, idx), |_| => PlayOpsError.InvalidJson)
+            let v = try map_err(Json.get_node(read doc, idx), |e| => map_json_err(e))
             match v {
                 JsonVal.JInt(n) => {
                     return ok(n)
@@ -698,10 +705,10 @@ fn j_opt_f64(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: Float64) -> Re
             if Eq.eq(read e, read JsonError.NotFound) {
                 return ok(def_v)
             }
-            return err(PlayOpsError.InvalidJson)
+            return err(map_json_err(e))
         }
         ok(idx) => {
-            let v = try map_err(Json.get_node(read doc, idx), |_| => PlayOpsError.InvalidJson)
+            let v = try map_err(Json.get_node(read doc, idx), |e| => map_json_err(e))
             match v {
                 JsonVal.JNum(f) => {
                     return map_err(Geometry.check_finite(f), |_| => PlayOpsError.InvalidArg)
@@ -719,7 +726,7 @@ fn j_opt_f64(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: Float64) -> Re
 
 pub fn parse_play_ctrl_json(raw: read Bytes) -> Result(PlayCtrlReq, PlayOpsError) {
     let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
-    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+    with doc = try map_err(Json.parse(sl), |e| => map_json_err(e)) {
         let root = Json.root_idx(read doc)
         let act_s = try j_opt_str(read doc, root, "action", "")
         var act = 0
@@ -750,7 +757,7 @@ pub fn parse_play_ctrl_json(raw: read Bytes) -> Result(PlayCtrlReq, PlayOpsError
 
 pub fn parse_pick_json(raw: read Bytes) -> Result(PickReq, PlayOpsError) {
     let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
-    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+    with doc = try map_err(Json.parse(sl), |e| => map_json_err(e)) {
         let root = Json.root_idx(read doc)
         let ux = try j_opt_f64(read doc, root, "uv_x", 0.5)
         let uy = try j_opt_f64(read doc, root, "uv_y", 0.5)
@@ -765,7 +772,7 @@ pub fn parse_pick_json(raw: read Bytes) -> Result(PickReq, PlayOpsError) {
 
 pub fn parse_pin_create_json(raw: read Bytes) -> Result(PinCreateReq, PlayOpsError) {
     let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
-    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+    with doc = try map_err(Json.parse(sl), |e| => map_json_err(e)) {
         let root = Json.root_idx(read doc)
         let ux = try j_opt_f64(read doc, root, "uv_x", 0.5)
         let uy = try j_opt_f64(read doc, root, "uv_y", 0.5)
@@ -789,7 +796,7 @@ pub fn parse_pin_create_json(raw: read Bytes) -> Result(PinCreateReq, PlayOpsErr
 
 pub fn parse_pin_resolve_json(raw: read Bytes) -> Result(PinResolveReq, PlayOpsError) {
     let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
-    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+    with doc = try map_err(Json.parse(sl), |e| => map_json_err(e)) {
         let root = Json.root_idx(read doc)
         let pid = try j_opt_str(read doc, root, "id", "")
         if bytes_len(read pid) == 0 {
