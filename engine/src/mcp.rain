@@ -1,0 +1,878 @@
+module Mcp
+
+import MistCli
+import Mesher
+import RenderCpu
+import Replay
+import std.Fmt
+import std.Json
+import std.Str
+
+pub const MCP_PROTOCOL_VERSION: Slice(static) = str_slice("2024-11-05")
+pub const MAX_MCP_LINE_BYTES: Int = 262144
+pub const MCP_READ_CHUNK: Int = 4096
+pub const JSONRPC_PARSE_ERROR: Int = -32700
+pub const JSONRPC_INVALID_REQUEST: Int = -32600
+pub const JSONRPC_METHOD_NOT_FOUND: Int = -32601
+pub const JSONRPC_INVALID_PARAMS: Int = -32602
+pub const JSONRPC_INTERNAL_ERROR: Int = -32603
+pub const MCP_READ_OK: Int = 0
+pub const MCP_READ_EOF: Int = 1
+pub const MCP_READ_OVERSIZED: Int = 2
+pub const MCP_READ_PARTIAL_EOF: Int = 3
+pub const MCP_READ_IO_ERR: Int = 4
+pub const MCP_ACT_NOOP: Int = 0
+pub const MCP_ACT_DIRECT_REPLY: Int = 1
+pub const MCP_ACT_TOOL_CALL: Int = 2
+
+derive(Eq)
+pub enum McpError {
+    Oom,
+    InvalidParams,
+    UnknownTool
+}
+
+pub struct McpLineRead {
+    kind: Int,
+    line: Bytes
+}
+
+pub struct McpAction {
+    kind: Int,
+    id_json: Bytes,
+    reply_json: Bytes,
+    req: CliRequest
+}
+
+pub fn encode_error_line(id_json: read Bytes, code: Int, message: read Bytes) -> Result(Bytes, McpError) {
+    with var out = try map_err(buf_new(160), |_| => McpError.Oom) {
+        try map_err(buf_append_slice(inout out, str_slice("{\"jsonrpc\":\"2.0\",\"id\":")), |_| => McpError.Oom)
+        try map_err(buf_append_bytes(inout out, read id_json), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"error\":{\"code\":")), |_| => McpError.Oom)
+        try map_err(buf_append_int(inout out, code), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"message\":")), |_| => McpError.Oom)
+        try map_err(Replay.append_json_escaped(inout out, read message), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("}}")), |_| => McpError.Oom)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+    } close buf_free(take out)
+}
+
+pub fn encode_tool_response_line(id_json: read Bytes, payload_json: read Bytes, is_error: Bool) -> Result(Bytes, McpError) {
+    with var out = try map_err(buf_new(bytes_len(read payload_json) +% 160), |_| => McpError.Oom) {
+        try map_err(buf_append_slice(inout out, str_slice("{\"jsonrpc\":\"2.0\",\"id\":")), |_| => McpError.Oom)
+        try map_err(buf_append_bytes(inout out, read id_json), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")), |_| => McpError.Oom)
+        try map_err(Replay.append_json_escaped(inout out, read payload_json), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("}],\"isError\":")), |_| => McpError.Oom)
+        try map_err(Fmt.append_bool(inout out, is_error), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("}}")), |_| => McpError.Oom)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+    } close buf_free(take out)
+}
+
+fn encode_result_raw(id_json: read Bytes, result_raw: Slice(static)) -> Result(Bytes, McpError) {
+    with var out = try map_err(buf_new(slice_len(result_raw) +% 64), |_| => McpError.Oom) {
+        try map_err(buf_append_slice(inout out, str_slice("{\"jsonrpc\":\"2.0\",\"id\":")), |_| => McpError.Oom)
+        try map_err(buf_append_bytes(inout out, read id_json), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"result\":")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, result_raw), |_| => McpError.Oom)
+        try map_err(buf_push_byte(inout out, 125), |_| => McpError.Oom)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+    } close buf_free(take out)
+}
+
+fn encode_initialize_reply(id_json: read Bytes) -> Result(Bytes, McpError) {
+    with var out = try map_err(buf_new(256), |_| => McpError.Oom) {
+        try map_err(buf_append_slice(inout out, str_slice("{\"jsonrpc\":\"2.0\",\"id\":")), |_| => McpError.Oom)
+        try map_err(buf_append_bytes(inout out, read id_json), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"result\":{\"protocolVersion\":\"")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, MCP_PROTOCOL_VERSION), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"mist\",\"version\":\"")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, MIST_VERSION), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("\"}}}")), |_| => McpError.Oom)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+    } close buf_free(take out)
+}
+
+fn encode_tools_list_reply(id_json: read Bytes) -> Result(Bytes, McpError) {
+    with var out = try map_err(buf_new(2560), |_| => McpError.Oom) {
+        try map_err(buf_append_slice(inout out, str_slice("{\"jsonrpc\":\"2.0\",\"id\":")), |_| => McpError.Oom)
+        try map_err(buf_append_bytes(inout out, read id_json), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice(",\"result\":{\"tools\":[")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_check\",\"description\":\"Validate project scenes and regression replay tapes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_step\",\"description\":\"Run deterministic 60 Hz headless simulation and return tick digests and SHA-256.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"scene\":{\"type\":\"string\"},\"ticks\":{\"type\":\"integer\",\"minimum\":0},\"replay\":{\"type\":\"string\"},\"restore_snap\":{\"type\":\"string\"},\"save_snap\":{\"type\":\"string\"},\"record_tape\":{\"type\":\"string\"},\"keyframe_interval\":{\"type\":\"integer\",\"minimum\":1}}}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_inspect\",\"description\":\"Inspect deterministic StateVisitor records for world or a named entity.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"scene\":{\"type\":\"string\"},\"replay\":{\"type\":\"string\"},\"at\":{\"type\":\"integer\",\"minimum\":0},\"snap\":{\"type\":\"string\"}}}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_shot\",\"description\":\"Render deterministic CPU PNG screenshot of a scene at a tick or snapshot.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"scene\":{\"type\":\"string\"},\"at\":{\"type\":\"integer\",\"minimum\":0},\"replay\":{\"type\":\"string\"},\"snap\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"},\"out\":{\"type\":\"string\"}},\"required\":[\"out\"]}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_model_check\",\"description\":\"Extract and validate a procedural SDF model with manifold and coverage checks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"model_id\":{\"type\":\"integer\",\"minimum\":0},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"}},\"required\":[\"model_id\"]}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_model_sheet\",\"description\":\"Render a 4-angle orthographic contact sheet PNG for a procedural SDF model.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"model_id\":{\"type\":\"integer\",\"minimum\":0},\"out\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"size\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"}},\"required\":[\"model_id\",\"out\"]}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_model_export\",\"description\":\"Export a validated procedural SDF model mesh to OBJ.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"model_id\":{\"type\":\"integer\",\"minimum\":0},\"format\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"}},\"required\":[\"model_id\",\"out\"]}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_test\",\"description\":\"Run deterministic replay regression tapes and report pass/fail or first divergence.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}}}}")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("]}}")), |_| => McpError.Oom)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+    } close buf_free(take out)
+}
+
+fn direct_reply_action(id_json: Bytes, reply_json: Bytes) -> McpAction {
+    return McpAction { kind: MCP_ACT_DIRECT_REPLY, id_json: id_json, reply_json: reply_json, req: MistCli.make_empty_req(CMD_VERSION, true) }
+}
+
+fn noop_action() -> McpAction {
+    return McpAction { kind: MCP_ACT_NOOP, id_json: "", reply_json: "", req: MistCli.make_empty_req(CMD_VERSION, true) }
+}
+
+fn opt_str_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes) -> Result(Bytes, McpError) {
+    match Json.obj_get(read doc, obj_idx, read key) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return ok("")
+            }
+            if Eq.eq(read e, read JsonError.Oom) {
+                return err(McpError.Oom)
+            }
+            return err(McpError.InvalidParams)
+        }
+        ok(vidx) => {
+            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            match v {
+                JsonVal.JStr(s) => {
+                    return ok(s)
+                }
+                _ => {
+                    return err(McpError.InvalidParams)
+                }
+            }
+        }
+    }
+}
+
+fn opt_bool_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes, def_val: Bool) -> Result(Bool, McpError) {
+    match Json.obj_get(read doc, obj_idx, read key) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return ok(def_val)
+            }
+            if Eq.eq(read e, read JsonError.Oom) {
+                return err(McpError.Oom)
+            }
+            return err(McpError.InvalidParams)
+        }
+        ok(vidx) => {
+            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            match v {
+                JsonVal.JBool(b) => {
+                    return ok(b)
+                }
+                _ => {
+                    return err(McpError.InvalidParams)
+                }
+            }
+        }
+    }
+}
+
+fn opt_int_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes, def_val: Int) -> Result(Int, McpError) {
+    match Json.obj_get(read doc, obj_idx, read key) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return ok(def_val)
+            }
+            if Eq.eq(read e, read JsonError.Oom) {
+                return err(McpError.Oom)
+            }
+            return err(McpError.InvalidParams)
+        }
+        ok(vidx) => {
+            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            match v {
+                JsonVal.JInt(n) => {
+                    return ok(n)
+                }
+                _ => {
+                    return err(McpError.InvalidParams)
+                }
+            }
+        }
+    }
+}
+
+fn req_int_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes) -> Result(Int, McpError) {
+    let vidx = try map_err(Json.obj_get(read doc, obj_idx, read key), |_| => McpError.InvalidParams)
+    let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+    match v {
+        JsonVal.JInt(n) => {
+            return ok(n)
+        }
+        _ => {
+            return err(McpError.InvalidParams)
+        }
+    }
+}
+
+fn parse_res_field(doc: read JsonDoc, obj_idx: Int, def_res: Int) -> Result(Int, McpError) {
+    match Json.obj_get(read doc, obj_idx, "res") {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return ok(def_res)
+            }
+            if Eq.eq(read e, read JsonError.Oom) {
+                return err(McpError.Oom)
+            }
+            return err(McpError.InvalidParams)
+        }
+        ok(vidx) => {
+            let v = try map_err(Json.get_node(read doc, vidx), |_| => McpError.InvalidParams)
+            match v {
+                JsonVal.JStr(s) => {
+                    return map_err(MistCli.parse_model_res_opt(read s), |ce| {
+                        if Eq.eq(read ce, read MistCliError.Oom) {
+                            return McpError.Oom
+                        }
+                        return McpError.InvalidParams
+                    })
+                }
+                JsonVal.JInt(n) => {
+                    if n < 8 or n > MAX_GRID_DIM {
+                        return err(McpError.InvalidParams)
+                    }
+                    return ok(n)
+                }
+                _ => {
+                    return err(McpError.InvalidParams)
+                }
+            }
+        }
+    }
+}
+
+fn parse_tool_arguments(tool_name: read Bytes, doc: read JsonDoc, has_args: Bool, args_idx: Int) -> Result(CliRequest, McpError) {
+    if bytes_eq(read tool_name, "mist_check") {
+        return ok(MistCli.make_empty_req(CMD_CHECK_ASSETS, true))
+    }
+    if bytes_eq(read tool_name, "mist_test") {
+        var req = MistCli.make_empty_req(CMD_TEST, true)
+        if has_args {
+            let tgt = try opt_str_field(read doc, args_idx, "target")
+            if bytes_len(read tgt) > 0 {
+                req.test_target = tgt
+            } else {
+                let tp = try opt_str_field(read doc, args_idx, "tape")
+                if bytes_len(read tp) > 0 {
+                    req.test_target = tp
+                }
+            }
+        }
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_step") {
+        var req = MistCli.make_empty_req(CMD_STEP, true)
+        if has_args {
+            req.scene_path = try opt_str_field(read doc, args_idx, "scene")
+            let tk = try opt_int_field(read doc, args_idx, "ticks", 0)
+            if tk < 0 or tk > MAX_REPLAY_TICKS {
+                return err(McpError.InvalidParams)
+            }
+            req.ticks = tk
+            let kf = try opt_int_field(read doc, args_idx, "keyframe_interval", 60)
+            if kf < 1 or kf > MAX_REPLAY_TICKS {
+                return err(McpError.InvalidParams)
+            }
+            req.keyframe_interval = kf
+            req.replay_path = try opt_str_field(read doc, args_idx, "replay")
+            req.restore_snap_path = try opt_str_field(read doc, args_idx, "restore_snap")
+            req.save_snap_path = try opt_str_field(read doc, args_idx, "save_snap")
+            req.record_tape_path = try opt_str_field(read doc, args_idx, "record_tape")
+        }
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_inspect") {
+        var req = MistCli.make_empty_req(CMD_INSPECT, true)
+        if has_args {
+            let tgt = try opt_str_field(read doc, args_idx, "target")
+            if bytes_len(read tgt) > 0 {
+                req.inspect_target = tgt
+            }
+            req.scene_path = try opt_str_field(read doc, args_idx, "scene")
+            req.replay_path = try opt_str_field(read doc, args_idx, "replay")
+            let at = try opt_int_field(read doc, args_idx, "at", 0)
+            if at < 0 or at > MAX_REPLAY_TICKS {
+                return err(McpError.InvalidParams)
+            }
+            req.ticks = at
+            req.restore_snap_path = try opt_str_field(read doc, args_idx, "snap")
+        }
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_shot") {
+        if not has_args {
+            return err(McpError.InvalidParams)
+        }
+        var req = MistCli.make_empty_req(CMD_SHOT, true)
+        req.out_path = try opt_str_field(read doc, args_idx, "out")
+        if bytes_len(read req.out_path) == 0 {
+            return err(McpError.InvalidParams)
+        }
+        req.scene_path = try opt_str_field(read doc, args_idx, "scene")
+        req.replay_path = try opt_str_field(read doc, args_idx, "replay")
+        req.restore_snap_path = try opt_str_field(read doc, args_idx, "snap")
+        let at = try opt_int_field(read doc, args_idx, "at", 0)
+        if at < 0 or at > MAX_REPLAY_TICKS {
+            return err(McpError.InvalidParams)
+        }
+        req.ticks = at
+        req.model_res = try parse_res_field(read doc, args_idx, GRID_PREVIEW)
+        let w = try opt_int_field(read doc, args_idx, "workers", MESHER_WORKERS)
+        if w != 1 and w != 4 {
+            return err(McpError.InvalidParams)
+        }
+        req.model_workers = w
+        let sw = try opt_int_field(read doc, args_idx, "width", SHOT_DEFAULT_W)
+        let sh = try opt_int_field(read doc, args_idx, "height", SHOT_DEFAULT_H)
+        if sw < 16 or sw > SHOT_MAX_W or sh < 16 or sh > SHOT_MAX_H {
+            return err(McpError.InvalidParams)
+        }
+        req.shot_w = sw
+        req.shot_h = sh
+        req.no_cache = try opt_bool_field(read doc, args_idx, "no_cache", false)
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_model_check") {
+        if not has_args {
+            return err(McpError.InvalidParams)
+        }
+        let mid = try req_int_field(read doc, args_idx, "model_id")
+        if mid < 0 {
+            return err(McpError.InvalidParams)
+        }
+        var req = MistCli.make_empty_req(CMD_MODEL_CHECK, true)
+        req.model_id = mid
+        req.model_res = try parse_res_field(read doc, args_idx, GRID_PREVIEW)
+        let w = try opt_int_field(read doc, args_idx, "workers", MESHER_WORKERS)
+        if w != 1 and w != 4 {
+            return err(McpError.InvalidParams)
+        }
+        req.model_workers = w
+        req.no_cache = try opt_bool_field(read doc, args_idx, "no_cache", false)
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_model_sheet") {
+        if not has_args {
+            return err(McpError.InvalidParams)
+        }
+        let mid = try req_int_field(read doc, args_idx, "model_id")
+        if mid < 0 {
+            return err(McpError.InvalidParams)
+        }
+        var req = MistCli.make_empty_req(CMD_MODEL_SHEET, true)
+        req.model_id = mid
+        req.out_path = try opt_str_field(read doc, args_idx, "out")
+        if bytes_len(read req.out_path) == 0 {
+            return err(McpError.InvalidParams)
+        }
+        req.model_res = try parse_res_field(read doc, args_idx, GRID_PREVIEW)
+        let w = try opt_int_field(read doc, args_idx, "workers", MESHER_WORKERS)
+        if w != 1 and w != 4 {
+            return err(McpError.InvalidParams)
+        }
+        req.model_workers = w
+        let sz = try opt_int_field(read doc, args_idx, "size", SHEET_DEFAULT_SIZE)
+        if sz < 64 or sz > SHEET_MAX_SIZE or (sz & 1) != 0 {
+            return err(McpError.InvalidParams)
+        }
+        req.sheet_size = sz
+        req.no_cache = try opt_bool_field(read doc, args_idx, "no_cache", false)
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_model_export") {
+        if not has_args {
+            return err(McpError.InvalidParams)
+        }
+        let mid = try req_int_field(read doc, args_idx, "model_id")
+        if mid < 0 {
+            return err(McpError.InvalidParams)
+        }
+        var req = MistCli.make_empty_req(CMD_MODEL_EXPORT, true)
+        req.model_id = mid
+        req.out_path = try opt_str_field(read doc, args_idx, "out")
+        if bytes_len(read req.out_path) == 0 {
+            return err(McpError.InvalidParams)
+        }
+        let fmt = try opt_str_field(read doc, args_idx, "format")
+        if bytes_len(read fmt) == 0 {
+            req.export_format = "obj"
+        } else if bytes_eq(read fmt, "obj") {
+            req.export_format = fmt
+        } else {
+            return err(McpError.InvalidParams)
+        }
+        req.model_res = try parse_res_field(read doc, args_idx, GRID_PREVIEW)
+        let w = try opt_int_field(read doc, args_idx, "workers", MESHER_WORKERS)
+        if w != 1 and w != 4 {
+            return err(McpError.InvalidParams)
+        }
+        req.model_workers = w
+        req.no_cache = try opt_bool_field(read doc, args_idx, "no_cache", false)
+        return ok(req)
+    }
+    return err(McpError.UnknownTool)
+}
+
+fn encode_id_value(doc: read JsonDoc, id_idx: Int) -> Result(Bytes, McpError) {
+    let v = try map_err(Json.get_node(read doc, id_idx), |_| => McpError.InvalidParams)
+    match v {
+        JsonVal.JInt(n) => {
+            with var b = try map_err(buf_new(24), |_| => McpError.Oom) {
+                try map_err(buf_append_int(inout b, n), |_| => McpError.Oom)
+                let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => McpError.Oom)
+                return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+            } close buf_free(take b)
+        }
+        JsonVal.JStr(s) => {
+            with var b = try map_err(buf_new(bytes_len(read s) +% 8), |_| => McpError.Oom) {
+                try map_err(Replay.append_json_escaped(inout b, read s), |_| => McpError.Oom)
+                let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => McpError.Oom)
+                return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
+            } close buf_free(take b)
+        }
+        JsonVal.JNull => {
+            return ok("null")
+        }
+        _ => {
+            return err(McpError.InvalidParams)
+        }
+    }
+}
+
+pub fn handle_json_line(line: read Bytes) -> Result(McpAction, McpError) {
+    let sl = try map_err(bytes_slice(read line, 0, bytes_len(read line)), |_| => McpError.Oom)
+    match Json.parse(sl) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.Oom) {
+                return err(McpError.Oom)
+            }
+            let rep = try encode_error_line("null", JSONRPC_PARSE_ERROR, "parse error")
+            return ok(direct_reply_action("null", rep))
+        }
+        ok(d0) => {
+            with doc = d0 {
+                match Replay.validate_json_doc(read doc, MAX_JSON_DEPTH) {
+                    err(ve) => {
+                        if ve.is_oom {
+                            return err(McpError.Oom)
+                        }
+                        let rep = try encode_error_line("null", JSONRPC_INVALID_REQUEST, "invalid JSON document")
+                        return ok(direct_reply_action("null", rep))
+                    }
+                    ok(_) => {
+                    }
+                }
+                let root = Json.root_idx(read doc)
+                let rv = try map_err(Json.get_node(read doc, root), |_| => McpError.Oom)
+                var is_obj = false
+                match rv {
+                    JsonVal.JObj(_, _) => {
+                        is_obj = true
+                    }
+                    _ => {
+                    }
+                }
+                if not is_obj {
+                    let rep = try encode_error_line("null", JSONRPC_INVALID_REQUEST, "request must be a JSON object")
+                    return ok(direct_reply_action("null", rep))
+                }
+                var has_id = false
+                var id_json: Bytes = "null"
+                match Json.obj_get(read doc, root, "id") {
+                    ok(id_idx) => {
+                        match encode_id_value(read doc, id_idx) {
+                            ok(ids) => {
+                                has_id = true
+                                id_json = ids
+                            }
+                            err(ie) => {
+                                if Eq.eq(read ie, read McpError.Oom) {
+                                    return err(McpError.Oom)
+                                }
+                                let rep = try encode_error_line("null", JSONRPC_INVALID_REQUEST, "invalid request id")
+                                return ok(direct_reply_action("null", rep))
+                            }
+                        }
+                    }
+                    err(e) => {
+                        if Eq.eq(read e, read JsonError.Oom) {
+                            return err(McpError.Oom)
+                        }
+                    }
+                }
+                var ver: Bytes = ""
+                match opt_str_field(read doc, root, "jsonrpc") {
+                    ok(s) => {
+                        ver = s
+                    }
+                    err(e) => {
+                        if Eq.eq(read e, read McpError.Oom) {
+                            return err(McpError.Oom)
+                        }
+                        let rep = try encode_error_line(read id_json, JSONRPC_INVALID_REQUEST, "jsonrpc must be 2.0")
+                        return ok(direct_reply_action(id_json, rep))
+                    }
+                }
+                if not bytes_eq(read ver, "2.0") {
+                    let rep = try encode_error_line(read id_json, JSONRPC_INVALID_REQUEST, "jsonrpc must be 2.0")
+                    return ok(direct_reply_action(id_json, rep))
+                }
+                var method: Bytes = ""
+                match opt_str_field(read doc, root, "method") {
+                    ok(s) => {
+                        method = s
+                    }
+                    err(e) => {
+                        if Eq.eq(read e, read McpError.Oom) {
+                            return err(McpError.Oom)
+                        }
+                        let rep = try encode_error_line(read id_json, JSONRPC_INVALID_REQUEST, "method must be a string")
+                        return ok(direct_reply_action(id_json, rep))
+                    }
+                }
+                if bytes_len(read method) == 0 {
+                    let rep = try encode_error_line(read id_json, JSONRPC_INVALID_REQUEST, "missing method")
+                    return ok(direct_reply_action(id_json, rep))
+                }
+                if not has_id {
+                    return ok(noop_action())
+                }
+                if bytes_eq(read method, "initialize") {
+                    let rep = try encode_initialize_reply(read id_json)
+                    return ok(direct_reply_action(id_json, rep))
+                }
+                if bytes_eq(read method, "ping") {
+                    let rep = try encode_result_raw(read id_json, str_slice("{}"))
+                    return ok(direct_reply_action(id_json, rep))
+                }
+                if bytes_eq(read method, "tools/list") {
+                    let rep = try encode_tools_list_reply(read id_json)
+                    return ok(direct_reply_action(id_json, rep))
+                }
+                if bytes_eq(read method, "tools/call") {
+                    match Json.obj_get(read doc, root, "params") {
+                        err(e) => {
+                            if Eq.eq(read e, read JsonError.Oom) {
+                                return err(McpError.Oom)
+                            }
+                            let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "missing params")
+                            return ok(direct_reply_action(id_json, rep))
+                        }
+                        ok(p_idx) => {
+                            let pv = try map_err(Json.get_node(read doc, p_idx), |_| => McpError.Oom)
+                            var p_is_obj = false
+                            match pv {
+                                JsonVal.JObj(_, _) => {
+                                    p_is_obj = true
+                                }
+                                _ => {
+                                }
+                            }
+                            if not p_is_obj {
+                                let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "params must be an object")
+                                return ok(direct_reply_action(id_json, rep))
+                            }
+                            var tname: Bytes = ""
+                            match opt_str_field(read doc, p_idx, "name") {
+                                ok(nm) => {
+                                    tname = nm
+                                }
+                                err(e) => {
+                                    if Eq.eq(read e, read McpError.Oom) {
+                                        return err(McpError.Oom)
+                                    }
+                                    let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "tool name must be a string")
+                                    return ok(direct_reply_action(id_json, rep))
+                                }
+                            }
+                            if bytes_len(read tname) == 0 {
+                                let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "missing tool name")
+                                return ok(direct_reply_action(id_json, rep))
+                            }
+                            var has_args = false
+                            var args_idx = -1
+                            match Json.obj_get(read doc, p_idx, "arguments") {
+                                ok(ai) => {
+                                    let av = try map_err(Json.get_node(read doc, ai), |_| => McpError.Oom)
+                                    match av {
+                                        JsonVal.JObj(_, _) => {
+                                            has_args = true
+                                            args_idx = ai
+                                        }
+                                        JsonVal.JNull => {
+                                            has_args = false
+                                        }
+                                        _ => {
+                                            let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "arguments must be an object")
+                                            return ok(direct_reply_action(id_json, rep))
+                                        }
+                                    }
+                                }
+                                err(e) => {
+                                    if Eq.eq(read e, read JsonError.Oom) {
+                                        return err(McpError.Oom)
+                                    }
+                                }
+                            }
+                            match parse_tool_arguments(read tname, read doc, has_args, args_idx) {
+                                ok(req) => {
+                                    return ok(McpAction { kind: MCP_ACT_TOOL_CALL, id_json: id_json, reply_json: "", req: req })
+                                }
+                                err(te) => {
+                                    if Eq.eq(read te, read McpError.Oom) {
+                                        return err(McpError.Oom)
+                                    }
+                                    if Eq.eq(read te, read McpError.UnknownTool) {
+                                        let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "unknown tool")
+                                        return ok(direct_reply_action(id_json, rep))
+                                    }
+                                    let rep = try encode_error_line(read id_json, JSONRPC_INVALID_PARAMS, "invalid tool arguments")
+                                    return ok(direct_reply_action(id_json, rep))
+                                }
+                            }
+                        }
+                    }
+                }
+                let rep = try encode_error_line(read id_json, JSONRPC_METHOD_NOT_FOUND, "method not found")
+                return ok(direct_reply_action(id_json, rep))
+            } close Json.free_doc(take doc)
+        }
+    }
+}
+
+pub fn read_next_mcp_line() -> McpLineRead with Stdio {
+    match buf_new(4096) {
+        err(_) => {
+            return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+        }
+        ok(c0) => {
+            with var chunk = c0 {
+                match buf_new(4096) {
+                    err(_) => {
+                        return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                    }
+                    ok(a0) => {
+                        with var accum = a0 {
+                            var oversized = false
+                            while true {
+                                buf_clear(inout chunk)
+                                match stdio_read_line(inout chunk, MCP_READ_CHUNK) {
+                                    err(_) => {
+                                        return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                    }
+                                    ok(n) => {
+                                        if n == 0 {
+                                            if oversized {
+                                                return McpLineRead { kind: MCP_READ_OVERSIZED, line: "" }
+                                            }
+                                            if buf_len(read accum) == 0 {
+                                                return McpLineRead { kind: MCP_READ_EOF, line: "" }
+                                            }
+                                            return McpLineRead { kind: MCP_READ_PARTIAL_EOF, line: "" }
+                                        }
+                                        let c_len = buf_len(read chunk)
+                                        var ended_nl = false
+                                        if c_len > 0 {
+                                            match buf_slice(read chunk, 0, c_len) {
+                                                ok(csl) => {
+                                                    if unwrap_or(slice_byte_at(csl, c_len -% 1), 0) == 10 {
+                                                        ended_nl = true
+                                                    }
+                                                }
+                                                err(_) => {
+                                                    return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                }
+                                            }
+                                        }
+                                        if oversized {
+                                            if ended_nl {
+                                                return McpLineRead { kind: MCP_READ_OVERSIZED, line: "" }
+                                            }
+                                        } else {
+                                            if buf_len(read accum) +% c_len > MAX_MCP_LINE_BYTES {
+                                                oversized = true
+                                                buf_clear(inout accum)
+                                                if ended_nl {
+                                                    return McpLineRead { kind: MCP_READ_OVERSIZED, line: "" }
+                                                }
+                                            } else {
+                                                var copy_len = c_len
+                                                if ended_nl {
+                                                    copy_len = copy_len -% 1
+                                                    if copy_len > 0 {
+                                                        match buf_slice(read chunk, 0, copy_len) {
+                                                            ok(tsl) => {
+                                                                if unwrap_or(slice_byte_at(tsl, copy_len -% 1), 0) == 13 {
+                                                                    copy_len = copy_len -% 1
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                                return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if copy_len > 0 {
+                                                    match buf_slice(read chunk, 0, copy_len) {
+                                                        ok(asl) => {
+                                                            if not is_ok(buf_append_slice(inout accum, asl)) {
+                                                                return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                            }
+                                                        }
+                                                        err(_) => {
+                                                            return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                        }
+                                                    }
+                                                }
+                                                if ended_nl {
+                                                    var alen = buf_len(read accum)
+                                                    if alen > 0 {
+                                                        match buf_slice(read accum, 0, alen) {
+                                                            ok(fsl) => {
+                                                                if unwrap_or(slice_byte_at(fsl, alen -% 1), 0) == 13 {
+                                                                    alen = alen -% 1
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                                return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                            }
+                                                        }
+                                                    }
+                                                    match buf_slice(read accum, 0, alen) {
+                                                        ok(out_sl) => {
+                                                            match bytes_from_slice(out_sl) {
+                                                                ok(bs) => {
+                                                                    return McpLineRead { kind: MCP_READ_OK, line: bs }
+                                                                }
+                                                                err(_) => {
+                                                                    return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                                }
+                                                            }
+                                                        }
+                                                        err(_) => {
+                                                            return McpLineRead { kind: MCP_READ_IO_ERR, line: "" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            return McpLineRead { kind: MCP_READ_EOF, line: "" }
+                        } close buf_free(take accum)
+                    }
+                }
+            } close buf_free(take chunk)
+        }
+    }
+}
+
+fn bytes_contains_str(hay: read Bytes, needle: Slice(static)) -> Bool {
+    match bytes_slice(read hay, 0, bytes_len(read hay)) {
+        ok(sl) => {
+            return Str.contains(sl, needle)
+        }
+        err(_) => {
+            return false
+        }
+    }
+}
+
+test "mcp protocol handles initialize notifications tools_list ping calls and errors" {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_DIRECT_REPLY)
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"protocolVersion\":\"2024-11-05\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"name\":\"mist\"")))
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_NOOP)
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":\"t1\",\"method\":\"tools/list\"}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_DIRECT_REPLY)
+            expect(bytes_len(read a.reply_json) > 1024)
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_check\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_step\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_inspect\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_shot\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_model_check\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_model_sheet\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_model_export\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_test\"")))
+            expect(not bytes_contains_str(read a.reply_json, str_slice("mist_pins")))
+            expect(not bytes_contains_str(read a.reply_json, str_slice("mist_play")))
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_DIRECT_REPLY)
+            expect(bytes_eq(read a.reply_json, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"))
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_model_sheet\",\"arguments\":{\"model_id\":1,\"res\":\"preview\",\"workers\":4,\"size\":256,\"out\":\"/tmp/m1.png\"}}}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_TOOL_CALL)
+            expect_eq(a.req.kind, CMD_MODEL_SHEET)
+            expect_eq(a.req.model_id, 1)
+            expect_eq(a.req.model_res, GRID_PREVIEW)
+            expect_eq(a.req.model_workers, 4)
+            expect_eq(a.req.sheet_size, 256)
+            expect(bytes_eq(read a.req.out_path, "/tmp/m1.png"))
+        }
+    }
+    match handle_json_line("{not valid json") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_DIRECT_REPLY)
+            expect(bytes_contains_str(read a.reply_json, str_slice("-32700")))
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"unknown/method\"}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_DIRECT_REPLY)
+            expect(bytes_contains_str(read a.reply_json, str_slice("-32601")))
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_pins_list\",\"arguments\":{}}}") {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_DIRECT_REPLY)
+            expect(bytes_contains_str(read a.reply_json, str_slice("-32602")))
+        }
+    }
+}
