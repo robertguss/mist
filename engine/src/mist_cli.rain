@@ -1,0 +1,626 @@
+module MistCli
+
+import Mesher
+import RenderCpu
+import Replay
+import std.Cli
+import std.Fmt
+
+pub const MIST_VERSION: Slice(static) = str_slice("0.1.0-dev")
+pub const CMD_VERSION: Int = 0
+pub const CMD_CHECK_ASSETS: Int = 1
+pub const CMD_STEP: Int = 2
+pub const CMD_INSPECT: Int = 3
+pub const CMD_TEST: Int = 4
+pub const CMD_UNSUPPORTED: Int = 5
+pub const CMD_MODEL_CHECK: Int = 6
+pub const CMD_MODEL_EXPORT: Int = 7
+pub const CMD_MODEL_SHEET: Int = 8
+pub const CMD_SHOT: Int = 9
+pub const CMD_MCP: Int = 10
+
+derive(Eq)
+pub enum MistCliError {
+    Oom,
+    CliUsage,
+    Io
+}
+
+pub struct CliRequest {
+    kind: Int,
+    as_json: Bool,
+    ticks: Int,
+    keyframe_interval: Int,
+    scene_path: Bytes,
+    scene_raw: Bytes,
+    has_scene: Bool,
+    replay_path: Bytes,
+    replay_raw: Bytes,
+    has_replay: Bool,
+    restore_snap_path: Bytes,
+    restore_snap_raw: Bytes,
+    has_restore_snap: Bool,
+    save_snap_path: Bytes,
+    record_tape_path: Bytes,
+    inspect_target: Bytes,
+    test_target: Bytes,
+    unsupported_name: Bytes,
+    model_id: Int,
+    model_res: Int,
+    model_workers: Int,
+    export_format: Bytes,
+    out_path: Bytes,
+    no_cache: Bool,
+    sheet_size: Int,
+    shot_w: Int,
+    shot_h: Int
+}
+
+pub fn version_banner() -> Result(Bytes, MistCliError) {
+    with var out = try map_err(buf_new(32), |_| => MistCliError.Oom) {
+        try map_err(Fmt.append_slice(inout out, str_slice("mist ")), |_| => MistCliError.Oom)
+        try map_err(Fmt.append_slice(inout out, MIST_VERSION), |_| => MistCliError.Oom)
+        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => MistCliError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => MistCliError.Oom)
+    } close buf_free(take out)
+}
+
+pub fn write_stdout_checked(msg: read Bytes) -> Bool with Stdio {
+    return stdio_write(read msg) >= 0
+}
+
+pub fn write_stderr_line(msg: read Bytes) -> Unit with Stdio {
+    _ = stdio_write_err(read msg)
+}
+
+pub fn read_file_bytes(path: read Bytes) -> Result(Bytes, MistCliError) with Files {
+    with buf = try map_err(file_read_buf(read path, 4194304), |c| {
+        if c == 2 {
+            return MistCliError.Oom
+        }
+        return MistCliError.Io
+    }) {
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => MistCliError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => MistCliError.Oom)
+    } close buf_free(take buf)
+}
+
+pub fn parse_nonneg_int_opt(val: read Bytes) -> Result(Int, MistCliError) {
+    let sl = try map_err(bytes_slice(read val, 0, bytes_len(read val)), |_| => MistCliError.Oom)
+    let n = try map_err(slice_parse_int(sl), |_| => MistCliError.CliUsage)
+    if n < 0 or n > MAX_REPLAY_TICKS {
+        return err(MistCliError.CliUsage)
+    }
+    return ok(n)
+}
+
+pub fn parse_model_res_opt(val: read Bytes) -> Result(Int, MistCliError) {
+    if bytes_eq(read val, "sim") {
+        return ok(GRID_SIM)
+    }
+    if bytes_eq(read val, "preview") {
+        return ok(GRID_PREVIEW)
+    }
+    if bytes_eq(read val, "high") {
+        return ok(GRID_HIGH)
+    }
+    let sl = try map_err(bytes_slice(read val, 0, bytes_len(read val)), |_| => MistCliError.Oom)
+    let n = try map_err(slice_parse_int(sl), |_| => MistCliError.CliUsage)
+    if n < 8 or n > MAX_GRID_DIM {
+        return err(MistCliError.CliUsage)
+    }
+    return ok(n)
+}
+
+pub fn make_empty_req(kind: Int, as_json: Bool) -> CliRequest {
+    return CliRequest { kind: kind, as_json: as_json, ticks: 0, keyframe_interval: 60, scene_path: "", scene_raw: "", has_scene: false, replay_path: "", replay_raw: "", has_replay: false, restore_snap_path: "", restore_snap_raw: "", has_restore_snap: false, save_snap_path: "", record_tape_path: "", inspect_target: "world", test_target: "", unsupported_name: "", model_id: 0, model_res: GRID_PREVIEW, model_workers: MESHER_WORKERS, export_format: "", out_path: "", no_cache: false, sheet_size: SHEET_DEFAULT_SIZE, shot_w: SHOT_DEFAULT_W, shot_h: SHOT_DEFAULT_H }
+}
+
+pub fn load_request_files(req: inout CliRequest) -> Result(Unit, MistCliError) with Files {
+    if bytes_len(read req.scene_path) > 0 and not req.has_scene {
+        req.scene_raw = try read_file_bytes(read req.scene_path)
+        req.has_scene = true
+    }
+    if bytes_len(read req.replay_path) > 0 and not req.has_replay {
+        req.replay_raw = try read_file_bytes(read req.replay_path)
+        req.has_replay = true
+    }
+    if bytes_len(read req.restore_snap_path) > 0 and not req.has_restore_snap {
+        req.restore_snap_raw = try read_file_bytes(read req.restore_snap_path)
+        req.has_restore_snap = true
+    }
+    return ok(())
+}
+
+pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCliError) {
+    with var vopts = try map_err(list_new(Bytes, 20), |_| => MistCliError.Oom) {
+        _ = try map_err(list_push(inout vopts, "--ticks"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--scene"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--replay"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--save-snap"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--restore-snap"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--record-tape"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--keyframe-interval"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--at"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--snap"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--tape"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--res"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--workers"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--format"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--out"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--size"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--width"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--height"), |_| => MistCliError.Oom)
+        let as_json = Cli.has_flag_with(read argv, read vopts, "--json")
+        let pcnt = Cli.positional_count_with(read argv, read vopts)
+        if pcnt == 0 {
+            return ok(make_empty_req(CMD_VERSION, as_json))
+        }
+        let cmd = try map_err(Cli.positional_at_with(read argv, read vopts, 0), |_| => MistCliError.CliUsage)
+        if bytes_eq(read cmd, "version") {
+            return ok(make_empty_req(CMD_VERSION, as_json))
+        }
+        if bytes_eq(read cmd, "check-assets") {
+            return ok(make_empty_req(CMD_CHECK_ASSETS, as_json))
+        }
+        if bytes_eq(read cmd, "mcp") {
+            return ok(make_empty_req(CMD_MCP, true))
+        }
+        if bytes_eq(read cmd, "step") {
+            var req = make_empty_req(CMD_STEP, as_json)
+            if pcnt >= 2 {
+                req.scene_path = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistCliError.CliUsage)
+            }
+            match Cli.get_option_with(read argv, read vopts, "--scene") {
+                ok(sp) => {
+                    req.scene_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--ticks") {
+                ok(tv) => {
+                    req.ticks = try parse_nonneg_int_opt(read tv)
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--keyframe-interval") {
+                ok(kv) => {
+                    let k = try parse_nonneg_int_opt(read kv)
+                    if k < 1 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.keyframe_interval = k
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--replay") {
+                ok(rp) => {
+                    req.replay_path = rp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--restore-snap") {
+                ok(sp) => {
+                    req.restore_snap_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--save-snap") {
+                ok(sp) => {
+                    req.save_snap_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--record-tape") {
+                ok(tp) => {
+                    req.record_tape_path = tp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            return ok(req)
+        }
+        if bytes_eq(read cmd, "inspect") {
+            var req = make_empty_req(CMD_INSPECT, as_json)
+            if pcnt >= 2 {
+                req.inspect_target = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistCliError.CliUsage)
+            }
+            match Cli.get_option_with(read argv, read vopts, "--scene") {
+                ok(sp) => {
+                    req.scene_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--replay") {
+                ok(rp) => {
+                    req.replay_path = rp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--at") {
+                ok(tv) => {
+                    req.ticks = try parse_nonneg_int_opt(read tv)
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--snap") {
+                ok(sp) => {
+                    req.restore_snap_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            return ok(req)
+        }
+        if bytes_eq(read cmd, "test") {
+            var req = make_empty_req(CMD_TEST, as_json)
+            if pcnt >= 2 {
+                req.test_target = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistCliError.CliUsage)
+            }
+            match Cli.get_option_with(read argv, read vopts, "--tape") {
+                ok(tp) => {
+                    req.test_target = tp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            return ok(req)
+        }
+        if bytes_eq(read cmd, "model") {
+            if pcnt < 3 {
+                return err(MistCliError.CliUsage)
+            }
+            let sub = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistCliError.CliUsage)
+            let mid_b = try map_err(Cli.positional_at_with(read argv, read vopts, 2), |_| => MistCliError.CliUsage)
+            let mid = try parse_nonneg_int_opt(read mid_b)
+            var kind = CMD_MODEL_CHECK
+            if bytes_eq(read sub, "export") {
+                kind = CMD_MODEL_EXPORT
+            } else if bytes_eq(read sub, "sheet") {
+                kind = CMD_MODEL_SHEET
+            } else if not bytes_eq(read sub, "check") {
+                return err(MistCliError.CliUsage)
+            }
+            var req = make_empty_req(kind, as_json)
+            req.model_id = mid
+            req.no_cache = Cli.has_flag_with(read argv, read vopts, "--no-cache")
+            match Cli.get_option_with(read argv, read vopts, "--res") {
+                ok(rv) => {
+                    req.model_res = try parse_model_res_opt(read rv)
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--workers") {
+                ok(wv) => {
+                    let w = try parse_nonneg_int_opt(read wv)
+                    if w != 1 and w != 4 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.model_workers = w
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            if kind == CMD_MODEL_EXPORT {
+                match Cli.get_option_with(read argv, read vopts, "--format") {
+                    ok(fv) => {
+                        if not bytes_eq(read fv, "obj") {
+                            return err(MistCliError.CliUsage)
+                        }
+                        req.export_format = fv
+                    }
+                    err(_) => {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--out") {
+                    ok(op) => {
+                        if bytes_len(read op) == 0 {
+                            return err(MistCliError.CliUsage)
+                        }
+                        req.out_path = op
+                    }
+                    err(_) => {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            if kind == CMD_MODEL_SHEET {
+                match Cli.get_option_with(read argv, read vopts, "--size") {
+                    ok(sv) => {
+                        let sz = try parse_nonneg_int_opt(read sv)
+                        if sz < 64 or sz > SHEET_MAX_SIZE or (sz & 1) != 0 {
+                            return err(MistCliError.CliUsage)
+                        }
+                        req.sheet_size = sz
+                    }
+                    err(e) => {
+                        if not Eq.eq(read e, read CliError.NotFound) {
+                            return err(MistCliError.CliUsage)
+                        }
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--out") {
+                    ok(op) => {
+                        if bytes_len(read op) == 0 {
+                            return err(MistCliError.CliUsage)
+                        }
+                        req.out_path = op
+                    }
+                    err(_) => {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            return ok(req)
+        }
+        if bytes_eq(read cmd, "shot") {
+            var req = make_empty_req(CMD_SHOT, as_json)
+            req.no_cache = Cli.has_flag_with(read argv, read vopts, "--no-cache")
+            if pcnt >= 2 {
+                req.scene_path = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistCliError.CliUsage)
+            }
+            match Cli.get_option_with(read argv, read vopts, "--scene") {
+                ok(sp) => {
+                    req.scene_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--at") {
+                ok(tv) => {
+                    req.ticks = try parse_nonneg_int_opt(read tv)
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--replay") {
+                ok(rp) => {
+                    req.replay_path = rp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--snap") {
+                ok(sp) => {
+                    req.restore_snap_path = sp
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--res") {
+                ok(rv) => {
+                    req.model_res = try parse_model_res_opt(read rv)
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--workers") {
+                ok(wv) => {
+                    let w = try parse_nonneg_int_opt(read wv)
+                    if w != 1 and w != 4 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.model_workers = w
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--width") {
+                ok(wv) => {
+                    let w = try parse_nonneg_int_opt(read wv)
+                    if w < 16 or w > SHOT_MAX_W {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.shot_w = w
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--height") {
+                ok(hv) => {
+                    let h = try parse_nonneg_int_opt(read hv)
+                    if h < 16 or h > SHOT_MAX_H {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.shot_h = h
+                }
+                err(e) => {
+                    if not Eq.eq(read e, read CliError.NotFound) {
+                        return err(MistCliError.CliUsage)
+                    }
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--out") {
+                ok(op) => {
+                    if bytes_len(read op) == 0 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.out_path = op
+                }
+                err(_) => {
+                    return err(MistCliError.CliUsage)
+                }
+            }
+            return ok(req)
+        }
+        var req = make_empty_req(CMD_UNSUPPORTED, as_json)
+        req.unsupported_name = cmd
+        return ok(req)
+    } close list_free(take vopts)
+}
+
+pub fn prepare_cli_request_from_args(argv: read List(Bytes)) -> Result(CliRequest, MistCliError) with Files {
+    var req = try parse_cli_args_pure(read argv)
+    try load_request_files(inout req)
+    return ok(req)
+}
+
+pub fn prepare_cli_request() -> Result(CliRequest, MistCliError) with Env, Files {
+    with var argv = try map_err(Cli.collect_args(), |e| {
+        if Eq.eq(read e, read CliError.Oom) {
+            return MistCliError.Oom
+        }
+        return MistCliError.CliUsage
+    }) {
+        return prepare_cli_request_from_args(read argv)
+    } close list_free(take argv)
+}
+
+test "mist_cli parses phase 1 through 3 commands and rejects invalid flags" {
+    match list_new(Bytes, 8) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a0) => {
+            with var argv = a0 {
+                if is_ok(list_push(inout argv, "mcp")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(req) => {
+                            expect_eq(req.kind, CMD_MCP)
+                            expect(req.as_json)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+    match list_new(Bytes, 8) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a1) => {
+            with var argv = a1 {
+                if is_ok(list_push(inout argv, "pins")) and is_ok(list_push(inout argv, "list")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(req) => {
+                            expect_eq(req.kind, CMD_UNSUPPORTED)
+                            expect(bytes_eq(read req.unsupported_name, "pins"))
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+    match list_new(Bytes, 12) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a2) => {
+            with var argv = a2 {
+                if is_ok(list_push(inout argv, "model")) and is_ok(list_push(inout argv, "sheet")) and is_ok(list_push(inout argv, "1")) and is_ok(list_push(inout argv, "--size")) and is_ok(list_push(inout argv, "257")) and is_ok(list_push(inout argv, "--out")) and is_ok(list_push(inout argv, "/tmp/s.png")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(_) => {
+                            expect(false)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.CliUsage) or Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+    match list_new(Bytes, 12) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a3) => {
+            with var argv = a3 {
+                if is_ok(list_push(inout argv, "shot")) and is_ok(list_push(inout argv, "scenes/island.scene.json")) and is_ok(list_push(inout argv, "--at")) and is_ok(list_push(inout argv, "60")) and is_ok(list_push(inout argv, "--workers")) and is_ok(list_push(inout argv, "4")) and is_ok(list_push(inout argv, "--out")) and is_ok(list_push(inout argv, "/tmp/out.png")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(req) => {
+                            expect_eq(req.kind, CMD_SHOT)
+                            expect_eq(req.ticks, 60)
+                            expect_eq(req.model_workers, 4)
+                            expect(bytes_eq(read req.scene_path, "scenes/island.scene.json"))
+                            expect(bytes_eq(read req.out_path, "/tmp/out.png"))
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+}
