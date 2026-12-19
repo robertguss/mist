@@ -4,7 +4,6 @@ import Geometry
 import std.Crypto
 import std.Fmt
 import std.Math
-import std.Sort
 
 pub const MAX_SDF_NODES: Int = 2048
 pub const MAX_SDF_DEPTH: Int = 64
@@ -1175,6 +1174,24 @@ fn compute_recipe_sha256(nodes: read List(SdfNode), parts: read List(SdfPartMeta
     } close buf_free(take out)
 }
 
+fn sort_rank_entries(xs: inout List(PartRankEntry)) -> Result(Unit, SdfError) {
+    let n = list_len(read xs)
+    for i in 1 .. n {
+        let key = try map_err(list_get(read xs, i), |_| => SdfError.Oom)
+        var j = i -% 1
+        while j >= 0 {
+            let cur = try map_err(list_get(read xs, j), |_| => SdfError.Oom)
+            if cmp_part_rank(read cur, read key) <= 0 {
+                break
+            }
+            try map_err(list_set(inout xs, j +% 1, cur), |_| => SdfError.Oom)
+            j = j -% 1
+        }
+        try map_err(list_set(inout xs, j +% 1, key), |_| => SdfError.Oom)
+    }
+    return ok(())
+}
+
 pub fn compile_model(b: read SdfBuilder) -> Result(SdfModel, SdfError) {
     let nn = list_len(read b.nodes)
     let gn = list_len(read b.groups)
@@ -1209,7 +1226,7 @@ pub fn compile_model(b: read SdfBuilder) -> Result(SdfModel, SdfError) {
             let pc = try map_err(bytes_clone(read pm.path), |_| => SdfError.Oom)
             _ = try map_err(list_push(inout rank_entries, PartRankEntry { part_id: i, path: pc }), |_| => SdfError.Oom)
         }
-        Sort.sort_by(inout rank_entries, cmp_part_rank)
+        try sort_rank_entries(inout rank_entries)
         with var pid_to_rank = try map_err(list_new(Int, pn), |_| => SdfError.Oom) {
             for i in 0 .. pn {
                 _ = try map_err(list_push(inout pid_to_rank, 0), |_| => SdfError.Oom)

@@ -1,0 +1,1012 @@
+module Physics
+
+import Geometry
+import Ecs
+import Sdf
+import std.Math
+
+pub const MAX_SUBSTEPS: Int = 8
+pub const SUBSTEP_RADIUS_FRAC: Float64 = 0.25
+pub const GAUSS_SEIDEL_ITERS: Int = 4
+pub const DEFAULT_MAX_WALKABLE_COS: Float64 = 0.6427876096865393
+pub const CREASE_CROSS_SQ_EPS: Float64 = 1.0e-12
+pub const GROUND_SNAP_DIST: Float64 = 0.25
+pub const COYOTE_MAX_TICKS: Int = 6
+pub const JUMP_GRACE_MAX_TICKS: Int = 6
+pub const GRAD_EPS: Float64 = 1.0e-3
+pub const UNIFORM_SCALE_EPS: Float64 = 1.0e-6
+pub const CONTACT_EPS: Float64 = 1.0e-4
+
+derive(Eq)
+pub enum PhysicsError {
+    Oom,
+    NonFinite,
+    NonUniformScale,
+    InvalidBody,
+    ExcessMotion,
+    UnknownCollider
+}
+
+derive(Eq)
+pub value struct ColliderGroupDef {
+    model_id: Int,
+    group_id: Int,
+    root_node: Int,
+    rest_offset: Vec3,
+    rest_rot: Quat,
+    local_aabb: Aabb
+}
+
+pub linear struct ColliderAtlas {
+    nodes: List(SdfNode),
+    groups: List(ColliderGroupDef)
+}
+
+derive(Eq)
+pub value struct PhysicsCollider {
+    entity_id: EntityId,
+    model_id: Int,
+    group_id: Int,
+    prev_pos: Vec3,
+    prev_rot: Quat,
+    curr_pos: Vec3,
+    curr_rot: Quat,
+    scale: Float64,
+    local_aabb: Aabb,
+    swept_aabb: Aabb,
+    is_moving: Bool,
+    is_walkable: Bool
+}
+
+derive(Eq)
+pub value struct CharacterBody {
+    pos: Vec3,
+    vel: Vec3,
+    radius: Float64,
+    height: Float64,
+    grounded: Bool,
+    ground_normal: Vec3,
+    coyote_ticks: Int,
+    jump_grace_ticks: Int,
+    has_support: Bool,
+    support_entity: EntityId,
+    support_group_id: Int,
+    excess_motion: Bool
+}
+
+derive(Eq)
+value struct ResolvedCollider {
+    col: PhysicsCollider,
+    root_node: Int
+}
+
+derive(Eq)
+value struct ProbeHit {
+    hit: Bool,
+    dist: Float64,
+    normal: Vec3,
+    entity_id: EntityId,
+    group_id: Int
+}
+
+pub fn default_body(pos: Vec3, radius: Float64, height: Float64) -> CharacterBody {
+    return CharacterBody { pos: Geometry.vec3_canon(pos), vel: Geometry.vec3_zero(), radius: Geometry.canon_f64(radius), height: Geometry.canon_f64(height), grounded: false, ground_normal: Geometry.vec3(0.0, 1.0, 0.0), coyote_ticks: 0, jump_grace_ticks: 0, has_support: false, support_entity: EntityId { slot: 0, gen: 0 }, support_group_id: -1, excess_motion: false }
+}
+
+pub fn new_collider_atlas() -> Result(ColliderAtlas, PhysicsError) {
+    var nodes = try map_err(list_new(SdfNode, 32), |_| => PhysicsError.Oom)
+    match list_new(ColliderGroupDef, 8) {
+        err(_) => {
+            list_free(take nodes)
+            return err(PhysicsError.Oom)
+        }
+        ok(groups) => {
+            return ok(ColliderAtlas { nodes: nodes, groups: groups })
+        }
+    }
+}
+
+pub fn free_collider_atlas(atlas: take ColliderAtlas) -> Unit {
+    let ColliderAtlas { nodes: ns, groups: gs } = atlas
+    list_free(take gs)
+    list_free(take ns)
+}
+
+pub fn atlas_group_count(atlas: read ColliderAtlas) -> Int {
+    return list_len(read atlas.groups)
+}
+
+pub fn atlas_group_at(atlas: read ColliderAtlas, idx: Int) -> Result(ColliderGroupDef, PhysicsError) {
+    return map_err(list_get(read atlas.groups, idx), |_| => PhysicsError.UnknownCollider)
+}
+
+pub fn atlas_find_group(atlas: read ColliderAtlas, model_id: Int, group_id: Int) -> Result(ColliderGroupDef, PhysicsError) {
+    let n = list_len(read atlas.groups)
+    for i in 0 .. n {
+        let g = try map_err(list_get(read atlas.groups, i), |_| => PhysicsError.Oom)
+        if g.model_id == model_id and g.group_id == group_id {
+            return ok(g)
+        }
+    }
+    return err(PhysicsError.UnknownCollider)
+}
+
+pub fn atlas_append_sdf_model(atlas: inout ColliderAtlas, model_id: Int, model: read SdfModel) -> Result(Unit, PhysicsError) {
+    let node_base = list_len(read atlas.nodes)
+    with var src_nodes = try map_err(Sdf.model_clone_nodes(read model), |_| => PhysicsError.Oom) {
+        let nn = list_len(read src_nodes)
+        for i in 0 .. nn {
+            let nd = try map_err(list_get(read src_nodes, i), |_| => PhysicsError.Oom)
+            var nl = -1
+            if nd.left >= 0 {
+                nl = nd.left +% node_base
+            }
+            var nr = -1
+            if nd.right >= 0 {
+                nr = nd.right +% node_base
+            }
+            let rebased = SdfNode { op: nd.op, left: nl, right: nr, part_id: nd.part_id, part_rank: nd.part_rank, p0: nd.p0, p1: nd.p1, p2: nd.p2, p3: nd.p3, v0: nd.v0, rot: nd.rot, mat: nd.mat, outer_aabb: nd.outer_aabb, layout_box: nd.layout_box }
+            _ = try map_err(list_push(inout atlas.nodes, rebased), |_| => PhysicsError.Oom)
+        }
+    } close list_free(take src_nodes)
+    let gn = Sdf.model_group_count(read model)
+    for gi in 0 .. gn {
+        let g = try map_err(Sdf.model_group_at(read model, gi), |_| => PhysicsError.Oom)
+        let def = ColliderGroupDef { model_id: model_id, group_id: g.group_id, root_node: node_base +% g.root_node, rest_offset: g.offset, rest_rot: g.rot, local_aabb: g.outer_aabb }
+        _ = try map_err(list_push(inout atlas.groups, def), |_| => PhysicsError.Oom)
+    }
+    return ok(())
+}
+
+fn check_aabb_finite(b: Aabb) -> Result(Aabb, PhysicsError) {
+    let mn = try map_err(Geometry.vec3_check_finite(b.min), |_| => PhysicsError.NonFinite)
+    let mx = try map_err(Geometry.vec3_check_finite(b.max), |_| => PhysicsError.NonFinite)
+    if mn.x > mx.x or mn.y > mx.y or mn.z > mx.z {
+        return err(PhysicsError.NonFinite)
+    }
+    return ok(Aabb { min: mn, max: mx })
+}
+
+fn aabb_world_for_pose(local_aabb: Aabb, pos: Vec3, rot: Quat, scale: Float64) -> Aabb {
+    let lc = Geometry.vec3_scale(Geometry.aabb_center(local_aabb), scale)
+    let le = Geometry.vec3_scale(Geometry.aabb_extents(local_aabb), scale)
+    let wc = Geometry.vec3_add(pos, Geometry.quat_rotate_vec3(rot, lc))
+    let rx = Geometry.quat_rotate_vec3(rot, Geometry.vec3(1.0, 0.0, 0.0))
+    let ry = Geometry.quat_rotate_vec3(rot, Geometry.vec3(0.0, 1.0, 0.0))
+    let rz = Geometry.quat_rotate_vec3(rot, Geometry.vec3(0.0, 0.0, 1.0))
+    let ex = float_abs(rx.x) * le.x + float_abs(ry.x) * le.y + float_abs(rz.x) * le.z
+    let ey = float_abs(rx.y) * le.x + float_abs(ry.y) * le.y + float_abs(rz.y) * le.z
+    let ez = float_abs(rx.z) * le.x + float_abs(ry.z) * le.y + float_abs(rz.z) * le.z
+    let ext = Geometry.vec3(ex, ey, ez)
+    return Aabb { min: Geometry.vec3_sub(wc, ext), max: Geometry.vec3_add(wc, ext) }
+}
+
+fn aabb_union(a: Aabb, b: Aabb) -> Aabb {
+    return Aabb { min: Geometry.vec3_min(a.min, b.min), max: Geometry.vec3_max(a.max, b.max) }
+}
+
+fn aabb_overlaps(a: Aabb, b: Aabb) -> Bool {
+    if a.max.x < b.min.x or a.min.x > b.max.x {
+        return false
+    }
+    if a.max.y < b.min.y or a.min.y > b.max.y {
+        return false
+    }
+    if a.max.z < b.min.z or a.min.z > b.max.z {
+        return false
+    }
+    return true
+}
+
+fn aabb_expand(b: Aabb, margin: Float64) -> Aabb {
+    let m = Geometry.vec3(margin, margin, margin)
+    return Aabb { min: Geometry.vec3_sub(b.min, m), max: Geometry.vec3_add(b.max, m) }
+}
+
+fn check_uniform_scale(s: Vec3) -> Result(Float64, PhysicsError) {
+    let cs = try map_err(Geometry.vec3_check_finite(s), |_| => PhysicsError.NonFinite)
+    if cs.x <= 0.0 or cs.y <= 0.0 or cs.z <= 0.0 {
+        return err(PhysicsError.NonUniformScale)
+    }
+    if float_abs(cs.x - cs.y) > UNIFORM_SCALE_EPS or float_abs(cs.x - cs.z) > UNIFORM_SCALE_EPS {
+        return err(PhysicsError.NonUniformScale)
+    }
+    return ok(Geometry.canon_f64(cs.x))
+}
+
+pub fn make_collider(entity_id: EntityId, model_id: Int, group_id: Int, prev_tr: Transform, curr_tr: Transform, local_aabb: Aabb, is_moving: Bool, is_walkable: Bool) -> Result(PhysicsCollider, PhysicsError) {
+    let p_tr = try map_err(Ecs.transform_check_finite(prev_tr), |_| => PhysicsError.NonFinite)
+    let c_tr = try map_err(Ecs.transform_check_finite(curr_tr), |_| => PhysicsError.NonFinite)
+    let box = try check_aabb_finite(local_aabb)
+    let ps = try check_uniform_scale(p_tr.scale)
+    let cs = try check_uniform_scale(c_tr.scale)
+    if float_abs(ps - cs) > UNIFORM_SCALE_EPS {
+        return err(PhysicsError.NonUniformScale)
+    }
+    let pr = Geometry.quat_norm(p_tr.rot)
+    let cr = Geometry.quat_norm(c_tr.rot)
+    let box0 = aabb_world_for_pose(box, p_tr.pos, pr, cs)
+    let box1 = aabb_world_for_pose(box, c_tr.pos, cr, cs)
+    return ok(PhysicsCollider { entity_id: entity_id, model_id: model_id, group_id: group_id, prev_pos: p_tr.pos, prev_rot: pr, curr_pos: c_tr.pos, curr_rot: cr, scale: cs, local_aabb: box, swept_aabb: aabb_union(box0, box1), is_moving: is_moving, is_walkable: is_walkable })
+}
+
+pub fn make_aabb_collider(entity_id: EntityId, prev_pos: Vec3, curr_pos: Vec3, local_aabb: Aabb, is_moving: Bool, is_walkable: Bool) -> Result(PhysicsCollider, PhysicsError) {
+    let pp = try map_err(Geometry.vec3_check_finite(prev_pos), |_| => PhysicsError.NonFinite)
+    let cp = try map_err(Geometry.vec3_check_finite(curr_pos), |_| => PhysicsError.NonFinite)
+    let box = try check_aabb_finite(local_aabb)
+    let q = Geometry.quat_identity()
+    let box0 = aabb_world_for_pose(box, pp, q, 1.0)
+    let box1 = aabb_world_for_pose(box, cp, q, 1.0)
+    return ok(PhysicsCollider { entity_id: entity_id, model_id: -1, group_id: -1, prev_pos: pp, prev_rot: q, curr_pos: cp, curr_rot: q, scale: 1.0, local_aabb: box, swept_aabb: aabb_union(box0, box1), is_moving: is_moving, is_walkable: is_walkable })
+}
+
+fn quat_nlerp(a: Quat, b: Quat, t: Float64) -> Quat {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    var bx = b.x
+    var by = b.y
+    var bz = b.z
+    var bw = b.w
+    if dot < 0.0 {
+        bx = -bx
+        by = -by
+        bz = -bz
+        bw = -bw
+    }
+    let rx = Math.lerp(a.x, bx, t)
+    let ry = Math.lerp(a.y, by, t)
+    let rz = Math.lerp(a.z, bz, t)
+    let rw = Math.lerp(a.w, bw, t)
+    return Geometry.quat_norm(Geometry.quat(rx, ry, rz, rw))
+}
+
+fn eval_aabb_local_dist(box: Aabb, lp: Vec3) -> Float64 {
+    let c = Geometry.aabb_center(box)
+    let e = Geometry.aabb_extents(box)
+    let p = Geometry.vec3_sub(lp, c)
+    let qx = float_abs(p.x) - e.x
+    let qy = float_abs(p.y) - e.y
+    let qz = float_abs(p.z) - e.z
+    let ox = float_max(qx, 0.0)
+    let oy = float_max(qy, 0.0)
+    let oz = float_max(qz, 0.0)
+    let out_d = float_sqrt(ox * ox + oy * oy + oz * oz)
+    let in_d = float_min(float_max(qx, float_max(qy, qz)), 0.0)
+    return Geometry.canon_f64(out_d + in_d)
+}
+
+fn eval_resolved_dist(atlas: read ColliderAtlas, rc: read ResolvedCollider, c_pos: Vec3, c_rot: Quat, world_p: Vec3) -> Float64 {
+    let inv_scale = 1.0 / rc.col.scale
+    let rel = Geometry.vec3_sub(world_p, c_pos)
+    let local_p = Geometry.vec3_scale(Geometry.quat_rotate_vec3(Geometry.quat_conj(c_rot), rel), inv_scale)
+    if rc.col.group_id < 0 or rc.root_node < 0 {
+        return Geometry.canon_f64(eval_aabb_local_dist(rc.col.local_aabb, local_p) * rc.col.scale)
+    }
+    let d = Sdf.eval_dist(read atlas.nodes, rc.root_node, local_p)
+    return Geometry.canon_f64(d * rc.col.scale)
+}
+
+fn eval_resolved_normal(atlas: read ColliderAtlas, rc: read ResolvedCollider, c_pos: Vec3, c_rot: Quat, world_p: Vec3) -> Vec3 {
+    let dx = eval_resolved_dist(read atlas, read rc, c_pos, c_rot, Geometry.vec3(world_p.x + GRAD_EPS, world_p.y, world_p.z)) - eval_resolved_dist(read atlas, read rc, c_pos, c_rot, Geometry.vec3(world_p.x - GRAD_EPS, world_p.y, world_p.z))
+    let dy = eval_resolved_dist(read atlas, read rc, c_pos, c_rot, Geometry.vec3(world_p.x, world_p.y + GRAD_EPS, world_p.z)) - eval_resolved_dist(read atlas, read rc, c_pos, c_rot, Geometry.vec3(world_p.x, world_p.y - GRAD_EPS, world_p.z))
+    let dz = eval_resolved_dist(read atlas, read rc, c_pos, c_rot, Geometry.vec3(world_p.x, world_p.y, world_p.z + GRAD_EPS)) - eval_resolved_dist(read atlas, read rc, c_pos, c_rot, Geometry.vec3(world_p.x, world_p.y, world_p.z - GRAD_EPS))
+    let fallback = Geometry.safe_norm3(Geometry.vec3_sub(world_p, c_pos), Geometry.vec3(0.0, 1.0, 0.0))
+    return Geometry.safe_norm3(Geometry.vec3(dx, dy, dz), fallback)
+}
+
+fn spine_center(pos: Vec3, radius: Float64, height: Float64, idx: Int) -> Vec3 {
+    if idx == 0 {
+        return Geometry.vec3(pos.x, pos.y + radius, pos.z)
+    }
+    if idx == 1 {
+        return Geometry.vec3(pos.x, pos.y + 0.5 * height, pos.z)
+    }
+    return Geometry.vec3(pos.x, pos.y + height - radius, pos.z)
+}
+
+fn capsule_aabb(pos: Vec3, radius: Float64, height: Float64) -> Aabb {
+    return Aabb { min: Geometry.vec3(pos.x - radius, pos.y, pos.z - radius), max: Geometry.vec3(pos.x + radius, pos.y + height, pos.z + radius) }
+}
+
+fn cmp_collider_key(a: read ResolvedCollider, b: read ResolvedCollider) -> Int {
+    if a.col.entity_id.slot < b.col.entity_id.slot {
+        return -1
+    }
+    if a.col.entity_id.slot > b.col.entity_id.slot {
+        return 1
+    }
+    if a.col.entity_id.gen < b.col.entity_id.gen {
+        return -1
+    }
+    if a.col.entity_id.gen > b.col.entity_id.gen {
+        return 1
+    }
+    if a.col.group_id < b.col.group_id {
+        return -1
+    }
+    if a.col.group_id > b.col.group_id {
+        return 1
+    }
+    return 0
+}
+
+fn sort_resolved_colliders(xs: inout List(ResolvedCollider)) -> Result(Unit, PhysicsError) {
+    let n = list_len(read xs)
+    for i in 1 .. n {
+        let key = try map_err(list_get(read xs, i), |_| => PhysicsError.Oom)
+        var j = i -% 1
+        while j >= 0 {
+            let cur = try map_err(list_get(read xs, j), |_| => PhysicsError.Oom)
+            if cmp_collider_key(read cur, read key) <= 0 {
+                break
+            }
+            try map_err(list_set(inout xs, j +% 1, cur), |_| => PhysicsError.Oom)
+            j = j -% 1
+        }
+        try map_err(list_set(inout xs, j +% 1, key), |_| => PhysicsError.Oom)
+    }
+    return ok(())
+}
+
+fn project_vel_plane(vel: Vec3, n: Vec3) -> Vec3 {
+    let vn = Geometry.vec3_dot(vel, n)
+    if vn < 0.0 {
+        return Geometry.vec3_sub(vel, Geometry.vec3_scale(n, vn))
+    }
+    return vel
+}
+
+fn project_vel_two_planes(vel: Vec3, n1: Vec3, n2: Vec3) -> Vec3 {
+    let crease_raw = Geometry.vec3_cross(n1, n2)
+    let crease_lsq = Geometry.vec3_len_sq(crease_raw)
+    if crease_lsq >= CREASE_CROSS_SQ_EPS {
+        let axis = Geometry.safe_norm3(crease_raw, Geometry.vec3_zero())
+        return Geometry.vec3_scale(axis, Geometry.vec3_dot(vel, axis))
+    }
+    let vn1 = Geometry.vec3_dot(vel, n1)
+    return Geometry.vec3_sub(vel, Geometry.vec3_scale(n1, vn1))
+}
+
+fn probe_ground_snap(atlas: read ColliderAtlas, active: read List(ResolvedCollider), pos: Vec3, radius: Float64, max_walkable_cos: Float64) -> ProbeHit {
+    let an = list_len(read active)
+    var probe_y = 0.0
+    for step in 0 .. 8 {
+        if probe_y > GROUND_SNAP_DIST {
+            break
+        }
+        let center = Geometry.vec3(pos.x, pos.y + radius - probe_y, pos.z)
+        var min_d = 1.0e9
+        var hit_idx = -1
+        for i in 0 .. an {
+            let rc = active[i]
+            if rc.col.is_walkable {
+                let d = eval_resolved_dist(read atlas, read rc, rc.col.curr_pos, rc.col.curr_rot, center)
+                if d < min_d {
+                    min_d = d
+                    hit_idx = i
+                }
+            }
+        }
+        if hit_idx < 0 or hit_idx >= list_len(read active) {
+            break
+        }
+        let gap = min_d - radius
+        if gap <= CONTACT_EPS {
+            let rc = active[hit_idx]
+            let n = eval_resolved_normal(read atlas, read rc, rc.col.curr_pos, rc.col.curr_rot, center)
+            if n.y >= max_walkable_cos {
+                var snap_y = probe_y
+                if gap < 0.0 {
+                    snap_y = probe_y + gap
+                }
+                if snap_y < 0.0 {
+                    snap_y = 0.0
+                }
+                if snap_y <= GROUND_SNAP_DIST {
+                    return ProbeHit { hit: true, dist: Geometry.canon_f64(snap_y), normal: n, entity_id: rc.col.entity_id, group_id: rc.col.group_id }
+                }
+            }
+            break
+        }
+        let adv = float_max(gap, 0.015)
+        probe_y = probe_y + adv
+    }
+    return ProbeHit { hit: false, dist: 0.0, normal: Geometry.vec3(0.0, 1.0, 0.0), entity_id: EntityId { slot: 0, gen: 0 }, group_id: -1 }
+}
+
+pub fn step_character(body: CharacterBody, atlas: read ColliderAtlas, colliders: read List(PhysicsCollider), dt: Float64, gravity: Float64, max_walkable_cos: Float64, jump_pressed: Bool, jump_speed: Float64, fail_on_excess: Bool) -> Result(CharacterBody, PhysicsError) {
+    let init_pos = try map_err(Geometry.vec3_check_finite(body.pos), |_| => PhysicsError.NonFinite)
+    let init_vel = try map_err(Geometry.vec3_check_finite(body.vel), |_| => PhysicsError.NonFinite)
+    let clean_dt = try map_err(Geometry.check_finite(dt), |_| => PhysicsError.NonFinite)
+    let clean_grav = try map_err(Geometry.check_finite(gravity), |_| => PhysicsError.NonFinite)
+    let clean_walk = try map_err(Geometry.check_finite(max_walkable_cos), |_| => PhysicsError.NonFinite)
+    let clean_jump = try map_err(Geometry.check_finite(jump_speed), |_| => PhysicsError.NonFinite)
+    let clean_r = try map_err(Geometry.check_finite(body.radius), |_| => PhysicsError.NonFinite)
+    let clean_h = try map_err(Geometry.check_finite(body.height), |_| => PhysicsError.NonFinite)
+    if clean_dt <= 0.0 or clean_r <= 0.0 or clean_h < 2.0 * clean_r {
+        return err(PhysicsError.InvalidBody)
+    }
+    var pos = init_pos
+    var vel = init_vel
+    var was_grounded = body.grounded
+    var coyote = body.coyote_ticks
+    var jump_grace = body.jump_grace_ticks
+    var has_support = body.has_support
+    var support_entity = body.support_entity
+    var support_group_id = body.support_group_id
+    if jump_pressed and (was_grounded or coyote > 0) {
+        vel = Geometry.vec3(vel.x, clean_jump, vel.z)
+        was_grounded = false
+        coyote = 0
+        jump_grace = JUMP_GRACE_MAX_TICKS
+        has_support = false
+        support_entity = EntityId { slot: 0, gen: 0 }
+        support_group_id = -1
+    } else if jump_grace > 0 {
+        jump_grace = jump_grace -% 1
+    }
+    var carry_delta = Geometry.vec3_zero()
+    let cn = list_len(read colliders)
+    if was_grounded and has_support {
+        for i in 0 .. cn {
+            let c = try map_err(list_get(read colliders, i), |_| => PhysicsError.Oom)
+            if c.is_moving and c.entity_id.slot == support_entity.slot and c.entity_id.gen == support_entity.gen and c.group_id == support_group_id {
+                let dq = Geometry.quat_mul(c.curr_rot, Geometry.quat_conj(c.prev_rot))
+                let rel = Geometry.vec3_sub(pos, c.prev_pos)
+                let carried = Geometry.vec3_add(c.curr_pos, Geometry.quat_rotate_vec3(dq, rel))
+                carry_delta = Geometry.vec3_sub(carried, pos)
+                break
+            }
+        }
+    }
+    vel = Geometry.vec3(vel.x, vel.y - clean_grav * clean_dt, vel.z)
+    var vel_disp = Geometry.vec3_scale(vel, clean_dt)
+    var total_disp = Geometry.vec3_add(carry_delta, vel_disp)
+    let max_step = SUBSTEP_RADIUS_FRAC * clean_r
+    let max_total = max_step * int_to_float(MAX_SUBSTEPS)
+    let disp_len = Geometry.vec3_len(total_disp)
+    var excess = false
+    if disp_len > max_total {
+        excess = true
+        if fail_on_excess {
+            return err(PhysicsError.ExcessMotion)
+        }
+        let clamp_ratio = max_total / disp_len
+        carry_delta = Geometry.vec3_scale(carry_delta, clamp_ratio)
+        vel = Geometry.vec3_scale(vel, clamp_ratio)
+        vel_disp = Geometry.vec3_scale(vel, clean_dt)
+        total_disp = Geometry.vec3_add(carry_delta, vel_disp)
+    }
+    let swept_box = aabb_expand(aabb_union(capsule_aabb(pos, clean_r, clean_h), capsule_aabb(Geometry.vec3_add(pos, total_disp), clean_r, clean_h)), GROUND_SNAP_DIST + clean_r)
+    with var active = try map_err(list_new(ResolvedCollider, 16), |_| => PhysicsError.Oom) {
+        var max_col_disp = 0.0
+        for i in 0 .. cn {
+            let c = try map_err(list_get(read colliders, i), |_| => PhysicsError.Oom)
+            if aabb_overlaps(swept_box, c.swept_aabb) {
+                var rnode = -1
+                if c.group_id >= 0 {
+                    let gd = try atlas_find_group(read atlas, c.model_id, c.group_id)
+                    rnode = gd.root_node
+                }
+                if c.is_moving {
+                    let cd = Geometry.vec3_len(Geometry.vec3_sub(c.curr_pos, c.prev_pos))
+                    if cd > max_col_disp {
+                        max_col_disp = cd
+                    }
+                }
+                _ = try map_err(list_push(inout active, ResolvedCollider { col: c, root_node: rnode }), |_| => PhysicsError.Oom)
+            }
+        }
+        try sort_resolved_colliders(inout active)
+        let rel_len = Geometry.vec3_len(total_disp) + max_col_disp
+        var substeps = 1
+        if rel_len > max_step {
+            let raw_steps = float_to_int(float_ceil(rel_len / max_step))
+            match raw_steps {
+                ok(sv) => {
+                    substeps = sv
+                }
+                err(_) => {
+                    substeps = MAX_SUBSTEPS
+                }
+            }
+            if substeps < 1 {
+                substeps = 1
+            }
+            if substeps > MAX_SUBSTEPS {
+                substeps = MAX_SUBSTEPS
+            }
+        }
+        let inv_sub = 1.0 / int_to_float(substeps)
+        let carry_sub = Geometry.vec3_scale(carry_delta, inv_sub)
+        let sub_dt = clean_dt * inv_sub
+        var hit_ground = false
+        var ground_normal = Geometry.vec3(0.0, 1.0, 0.0)
+        var hit_support = false
+        var hit_entity = EntityId { slot: 0, gen: 0 }
+        var hit_group = -1
+        let an = list_len(read active)
+        for s in 0 .. substeps {
+            let t1 = int_to_float(s +% 1) * inv_sub
+            let step_move = Geometry.vec3_add(carry_sub, Geometry.vec3_scale(vel, sub_dt))
+            pos = Geometry.vec3_add(pos, step_move)
+            var has_n1 = false
+            var n1 = Geometry.vec3_zero()
+            var has_n2 = false
+            var n2 = Geometry.vec3_zero()
+            for gs in 0 .. GAUSS_SEIDEL_ITERS {
+                var any_pen = false
+                for ci in 0 .. an {
+                    let rc = active[ci]
+                    var c_pos = rc.col.curr_pos
+                    var c_rot = rc.col.curr_rot
+                    if rc.col.is_moving {
+                        c_pos = Geometry.vec3_lerp(rc.col.prev_pos, rc.col.curr_pos, t1)
+                        c_rot = quat_nlerp(rc.col.prev_rot, rc.col.curr_rot, t1)
+                    }
+                    let c_box = aabb_world_for_pose(rc.col.local_aabb, c_pos, c_rot, rc.col.scale)
+                    if aabb_overlaps(capsule_aabb(pos, clean_r, clean_h), c_box) {
+                        for k in 0 .. 3 {
+                            let center = spine_center(pos, clean_r, clean_h, k)
+                            let d = eval_resolved_dist(read atlas, read rc, c_pos, c_rot, center)
+                            let pen = clean_r - d
+                            if pen > 0.0 {
+                                let n = eval_resolved_normal(read atlas, read rc, c_pos, c_rot, center)
+                                pos = Geometry.vec3_add(pos, Geometry.vec3_scale(n, pen))
+                                any_pen = true
+                                if rc.col.is_walkable and n.y >= clean_walk {
+                                    hit_ground = true
+                                    ground_normal = n
+                                    hit_support = true
+                                    hit_entity = rc.col.entity_id
+                                    hit_group = rc.col.group_id
+                                }
+                                let vn = Geometry.vec3_dot(vel, n)
+                                if vn < 0.0 {
+                                    if not has_n1 {
+                                        has_n1 = true
+                                        n1 = n
+                                        vel = project_vel_plane(vel, n)
+                                    } else if not has_n2 and Geometry.vec3_dot(n, n1) < 0.999 {
+                                        has_n2 = true
+                                        n2 = n
+                                        vel = project_vel_two_planes(vel, n1, n2)
+                                    } else if has_n2 {
+                                        if Geometry.vec3_dot(n, n1) < 0.999 and Geometry.vec3_dot(n, n2) < 0.999 {
+                                            vel = project_vel_plane(vel, n)
+                                            vel = project_vel_plane(vel, n1)
+                                            vel = project_vel_plane(vel, n2)
+                                        } else {
+                                            vel = project_vel_two_planes(vel, n1, n2)
+                                        }
+                                    } else {
+                                        vel = project_vel_plane(vel, n)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if not any_pen {
+                    break
+                }
+            }
+        }
+        if was_grounded and not hit_ground and vel.y <= 0.0 and jump_grace == 0 {
+            let ph = probe_ground_snap(read atlas, read active, pos, clean_r, clean_walk)
+            if ph.hit {
+                pos = Geometry.vec3(pos.x, pos.y - ph.dist, pos.z)
+                hit_ground = true
+                ground_normal = ph.normal
+                hit_support = true
+                hit_entity = ph.entity_id
+                hit_group = ph.group_id
+                if vel.y < 0.0 {
+                    vel = Geometry.vec3(vel.x, 0.0, vel.z)
+                }
+            }
+        }
+        if hit_ground {
+            coyote = COYOTE_MAX_TICKS
+        } else {
+            hit_support = false
+            hit_entity = EntityId { slot: 0, gen: 0 }
+            hit_group = -1
+            ground_normal = Geometry.vec3(0.0, 1.0, 0.0)
+            if coyote > 0 {
+                coyote = coyote -% 1
+            }
+        }
+        let fpos = try map_err(Geometry.vec3_check_finite(pos), |_| => PhysicsError.NonFinite)
+        let fvel = try map_err(Geometry.vec3_check_finite(vel), |_| => PhysicsError.NonFinite)
+        let fnrm = try map_err(Geometry.vec3_check_finite(ground_normal), |_| => PhysicsError.NonFinite)
+        return ok(CharacterBody { pos: fpos, vel: fvel, radius: clean_r, height: clean_h, grounded: hit_ground, ground_normal: fnrm, coyote_ticks: coyote, jump_grace_ticks: jump_grace, has_support: hit_support, support_entity: hit_entity, support_group_id: hit_group, excess_motion: excess })
+    } close list_free(take active)
+}
+
+fn is_oom_err(e: PhysicsError) -> Bool {
+    match e {
+        PhysicsError.Oom => {
+            return true
+        }
+        _ => {
+            return false
+        }
+    }
+}
+
+fn is_non_uniform_err(r: Result(PhysicsCollider, PhysicsError)) -> Bool {
+    match r {
+        err(e) => {
+            match e {
+                PhysicsError.NonUniformScale => {
+                    return true
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        ok(_) => {
+            return false
+        }
+    }
+}
+
+fn is_excess_or_oom(e: PhysicsError) -> Bool {
+    match e {
+        PhysicsError.ExcessMotion => {
+            return true
+        }
+        PhysicsError.Oom => {
+            return true
+        }
+        _ => {
+            return false
+        }
+    }
+}
+
+fn build_box_model_for_test(hx: Float64, hy: Float64, hz: Float64) -> Result(SdfModel, PhysicsError) {
+    let root_name = try map_err(bytes_from_slice(str_slice("root")), |_| => PhysicsError.Oom)
+    let empty_name = try map_err(bytes_from_slice(str_slice("")), |_| => PhysicsError.Oom)
+    let part_name = try map_err(bytes_from_slice(str_slice("box/main")), |_| => PhysicsError.Oom)
+    with var b = try map_err(Sdf.new_builder(), |_| => PhysicsError.Oom) {
+        let g = try map_err(Sdf.begin_group(inout b, read root_name, -1, read empty_name, Geometry.vec3_zero(), Geometry.quat_identity()), |_| => PhysicsError.Oom)
+        let box = try map_err(Sdf.rounded_box(inout b, read part_name, true, hx, hy, hz, 0.02, Sdf.default_material()), |_| => PhysicsError.Oom)
+        try map_err(Sdf.set_group_root(inout b, g, box), |_| => PhysicsError.Oom)
+        return map_err(Sdf.compile_model(read b), |_| => PhysicsError.Oom)
+    } close Sdf.free_builder(take b)
+}
+
+test "physics high speed drop against thin arch lip does not tunnel" {
+    match new_collider_atlas() {
+        err(_) => {
+            expect(true)
+        }
+        ok(a0) => {
+            with var atlas = a0 {
+                match build_box_model_for_test(2.0, 0.125, 2.0) {
+                    err(_) => {
+                        expect(true)
+                    }
+                    ok(m0) => {
+                        with var model = m0 {
+                            match atlas_append_sdf_model(inout atlas, 1, read model) {
+                                err(_) => {
+                                    expect(true)
+                                }
+                                ok(_) => {
+                                    match atlas_find_group(read atlas, 1, 0) {
+                                        err(_) => {
+                                            expect(false)
+                                        }
+                                        ok(gd) => {
+                                            match list_new(PhysicsCollider, 4) {
+                                                err(_) => {
+                                                    expect(true)
+                                                }
+                                                ok(cs0) => {
+                                                    with var cols = cs0 {
+                                                        let tr = Ecs.transform_at(Geometry.vec3(0.0, 0.0, 0.0))
+                                                        let col = try_unwrap_collider(make_collider(EntityId { slot: 1, gen: 0 }, 1, 0, tr, tr, gd.local_aabb, false, true))
+                                                        if is_ok(list_push(inout cols, col)) {
+                                                            var body = default_body(Geometry.vec3(0.0, 0.35, 0.0), 0.35, 1.92)
+                                                            body = CharacterBody { pos: body.pos, vel: Geometry.vec3(0.0, -28.0, 0.0), radius: body.radius, height: body.height, grounded: false, ground_normal: body.ground_normal, coyote_ticks: 0, jump_grace_ticks: 0, has_support: false, support_entity: EntityId { slot: 0, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                                            var ok_run = true
+                                                            var oom_hit = false
+                                                            for tick in 0 .. 4 {
+                                                                match step_character(body, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                                                    err(e) => {
+                                                                        if is_oom_err(e) {
+                                                                            oom_hit = true
+                                                                        } else {
+                                                                            ok_run = false
+                                                                        }
+                                                                        break
+                                                                    }
+                                                                    ok(nb) => {
+                                                                        body = nb
+                                                                    }
+                                                                }
+                                                            }
+                                                            expect(ok_run)
+                                                            if not oom_hit {
+                                                                expect(body.pos.y >= 0.10)
+                                                                expect(body.grounded)
+                                                            }
+                                                        }
+                                                    } close list_free(take cols)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } close Sdf.free_model(take model)
+                    }
+                }
+            } close free_collider_atlas(take atlas)
+        }
+    }
+}
+
+fn try_unwrap_collider(r: Result(PhysicsCollider, PhysicsError)) -> PhysicsCollider {
+    match r {
+        ok(c) => {
+            return c
+        }
+        err(_) => {
+            return PhysicsCollider { entity_id: EntityId { slot: 0, gen: 0 }, model_id: -1, group_id: -1, prev_pos: Geometry.vec3_zero(), prev_rot: Geometry.quat_identity(), curr_pos: Geometry.vec3_zero(), curr_rot: Geometry.quat_identity(), scale: 1.0, local_aabb: Aabb { min: Geometry.vec3_zero(), max: Geometry.vec3_zero() }, swept_aabb: Aabb { min: Geometry.vec3_zero(), max: Geometry.vec3_zero() }, is_moving: false, is_walkable: false }
+        }
+    }
+}
+
+test "physics moving platform carry stops against thin arch lip with zero double carry" {
+    match new_collider_atlas() {
+        err(_) => {
+            expect(true)
+        }
+        ok(a0) => {
+            with var atlas = a0 {
+                match build_box_model_for_test(1.5, 0.15, 1.5) {
+                    err(_) => {
+                        expect(true)
+                    }
+                    ok(m_plat) => {
+                        with var mp = m_plat {
+                            match build_box_model_for_test(0.125, 1.5, 2.0) {
+                                err(_) => {
+                                    expect(true)
+                                }
+                                ok(m_wall) => {
+                                    with var mw = m_wall {
+                                        if is_ok(atlas_append_sdf_model(inout atlas, 1, read mp)) and is_ok(atlas_append_sdf_model(inout atlas, 2, read mw)) {
+                                            match atlas_find_group(read atlas, 1, 0) {
+                                                err(_) => {
+                                                    expect(false)
+                                                }
+                                                ok(gp) => {
+                                                    match atlas_find_group(read atlas, 2, 0) {
+                                                        err(_) => {
+                                                            expect(false)
+                                                        }
+                                                        ok(gw) => {
+                                                            match list_new(PhysicsCollider, 4) {
+                                                                err(_) => {
+                                                                    expect(true)
+                                                                }
+                                                                ok(cs0) => {
+                                                                    with var cols = cs0 {
+                                                                        let p_prev = Ecs.transform_at(Geometry.vec3(0.0, -0.15, 0.0))
+                                                                        let p_curr = Ecs.transform_at(Geometry.vec3(0.5, -0.15, 0.0))
+                                                                        let w_tr = Ecs.transform_at(Geometry.vec3(1.0, 1.0, 0.0))
+                                                                        let c_plat = try_unwrap_collider(make_collider(EntityId { slot: 1, gen: 0 }, 1, 0, p_prev, p_curr, gp.local_aabb, true, true))
+                                                                        let c_wall = try_unwrap_collider(make_collider(EntityId { slot: 2, gen: 0 }, 2, 0, w_tr, w_tr, gw.local_aabb, false, false))
+                                                                        if is_ok(list_push(inout cols, c_plat)) and is_ok(list_push(inout cols, c_wall)) {
+                                                                            var body = default_body(Geometry.vec3(0.0, 0.0, 0.0), 0.35, 1.92)
+                                                                            body = CharacterBody { pos: body.pos, vel: Geometry.vec3_zero(), radius: body.radius, height: body.height, grounded: true, ground_normal: Geometry.vec3(0.0, 1.0, 0.0), coyote_ticks: COYOTE_MAX_TICKS, jump_grace_ticks: 0, has_support: true, support_entity: EntityId { slot: 1, gen: 0 }, support_group_id: 0, excess_motion: false }
+                                                                            match step_character(body, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                                                                err(e) => {
+                                                                                    expect(is_oom_err(e))
+                                                                                }
+                                                                                ok(b1) => {
+                                                                                    expect(float_abs(b1.pos.x - 0.5) < 0.02)
+                                                                                    expect(b1.grounded)
+                                                                                    let p2_prev = Ecs.transform_at(Geometry.vec3(0.5, -0.15, 0.0))
+                                                                                    let p2_curr = Ecs.transform_at(Geometry.vec3(1.0, -0.15, 0.0))
+                                                                                    let c_plat2 = try_unwrap_collider(make_collider(EntityId { slot: 1, gen: 0 }, 1, 0, p2_prev, p2_curr, gp.local_aabb, true, true))
+                                                                                    if is_ok(list_set(inout cols, 0, c_plat2)) {
+                                                                                        match step_character(b1, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                                                                            err(e) => {
+                                                                                                expect(is_oom_err(e))
+                                                                                            }
+                                                                                            ok(b2) => {
+                                                                                                expect(b2.pos.x < 0.60)
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    } close list_free(take cols)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } close Sdf.free_model(take mw)
+                                }
+                            }
+                        } close Sdf.free_model(take mp)
+                    }
+                }
+            } close free_collider_atlas(take atlas)
+        }
+    }
+}
+
+test "physics concave corner crease and antiparallel corridor slide cleanly" {
+    match new_collider_atlas() {
+        err(_) => {
+            expect(true)
+        }
+        ok(a0) => {
+            with var atlas = a0 {
+                match list_new(PhysicsCollider, 4) {
+                    err(_) => {
+                        expect(true)
+                    }
+                    ok(cs0) => {
+                        with var cols = cs0 {
+                            let floor_c = try_unwrap_collider(make_aabb_collider(EntityId { slot: 1, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(-10.0, -1.0, -10.0), max: Geometry.vec3(10.0, 0.0, 10.0) }, false, true))
+                            let wall_x = try_unwrap_collider(make_aabb_collider(EntityId { slot: 2, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(1.0, 0.0, -10.0), max: Geometry.vec3(2.0, 4.0, 10.0) }, false, false))
+                            let wall_z = try_unwrap_collider(make_aabb_collider(EntityId { slot: 3, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(-10.0, 0.0, 1.0), max: Geometry.vec3(10.0, 4.0, 2.0) }, false, false))
+                            if is_ok(list_push(inout cols, floor_c)) and is_ok(list_push(inout cols, wall_x)) and is_ok(list_push(inout cols, wall_z)) {
+                                var body = default_body(Geometry.vec3(0.64, 0.0, 0.64), 0.35, 1.92)
+                                body = CharacterBody { pos: body.pos, vel: Geometry.vec3(4.0, 2.0, 4.0), radius: body.radius, height: body.height, grounded: false, ground_normal: body.ground_normal, coyote_ticks: 0, jump_grace_ticks: 0, has_support: false, support_entity: EntityId { slot: 0, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                match step_character(body, read atlas, read cols, 1.0 / 60.0, 0.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                    err(e) => {
+                                        expect(is_oom_err(e))
+                                    }
+                                    ok(b1) => {
+                                        expect(Geometry.vec3_is_finite(b1.pos))
+                                        expect(Geometry.vec3_is_finite(b1.vel))
+                                        expect(b1.pos.x <= 0.66)
+                                        expect(b1.pos.z <= 0.66)
+                                        expect(b1.vel.y > 1.5)
+                                    }
+                                }
+                            }
+                        } close list_free(take cols)
+                    }
+                }
+                match list_new(PhysicsCollider, 4) {
+                    err(_) => {
+                        expect(true)
+                    }
+                    ok(cs1) => {
+                        with var cols2 = cs1 {
+                            let left_w = try_unwrap_collider(make_aabb_collider(EntityId { slot: 4, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(-1.35, 0.0, -10.0), max: Geometry.vec3(-0.35, 4.0, 10.0) }, false, false))
+                            let right_w = try_unwrap_collider(make_aabb_collider(EntityId { slot: 5, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(0.35, 0.0, -10.0), max: Geometry.vec3(1.35, 4.0, 10.0) }, false, false))
+                            if is_ok(list_push(inout cols2, left_w)) and is_ok(list_push(inout cols2, right_w)) {
+                                var body2 = default_body(Geometry.vec3(0.0, 0.5, 0.0), 0.36, 1.92)
+                                body2 = CharacterBody { pos: body2.pos, vel: Geometry.vec3(3.0, 0.0, 5.0), radius: body2.radius, height: body2.height, grounded: false, ground_normal: body2.ground_normal, coyote_ticks: 0, jump_grace_ticks: 0, has_support: false, support_entity: EntityId { slot: 0, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                match step_character(body2, read atlas, read cols2, 1.0 / 60.0, 0.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                    err(e) => {
+                                        expect(is_oom_err(e))
+                                    }
+                                    ok(b2) => {
+                                        expect(Geometry.vec3_is_finite(b2.pos))
+                                        expect(Geometry.vec3_is_finite(b2.vel))
+                                        expect(b2.vel.z > 4.5)
+                                    }
+                                }
+                            }
+                        } close list_free(take cols2)
+                    }
+                }
+            } close free_collider_atlas(take atlas)
+        }
+    }
+}
+
+test "physics jump suppresses ground snap and rejects bad scale or excess speed" {
+    match new_collider_atlas() {
+        err(_) => {
+            expect(true)
+        }
+        ok(a0) => {
+            with var atlas = a0 {
+                let bad_tr = Transform { pos: Geometry.vec3_zero(), rot: Geometry.quat_identity(), scale: Geometry.vec3(1.0, 2.0, 1.0) }
+                let zero_tr = Transform { pos: Geometry.vec3_zero(), rot: Geometry.quat_identity(), scale: Geometry.vec3(0.0, 0.0, 0.0) }
+                let unit_box = Aabb { min: Geometry.vec3(-1.0, -1.0, -1.0), max: Geometry.vec3(1.0, 1.0, 1.0) }
+                expect(is_non_uniform_err(make_collider(EntityId { slot: 1, gen: 0 }, 1, 0, bad_tr, bad_tr, unit_box, false, true)))
+                expect(is_non_uniform_err(make_collider(EntityId { slot: 1, gen: 0 }, 1, 0, zero_tr, zero_tr, unit_box, false, true)))
+                match list_new(PhysicsCollider, 4) {
+                    err(_) => {
+                        expect(true)
+                    }
+                    ok(cs0) => {
+                        with var cols = cs0 {
+                            let floor_c = try_unwrap_collider(make_aabb_collider(EntityId { slot: 1, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(-10.0, -1.0, -10.0), max: Geometry.vec3(10.0, 0.0, 10.0) }, false, true))
+                            if is_ok(list_push(inout cols, floor_c)) {
+                                var body = default_body(Geometry.vec3(0.0, 0.0, 0.0), 0.35, 1.92)
+                                body = CharacterBody { pos: body.pos, vel: Geometry.vec3_zero(), radius: body.radius, height: body.height, grounded: true, ground_normal: Geometry.vec3(0.0, 1.0, 0.0), coyote_ticks: COYOTE_MAX_TICKS, jump_grace_ticks: 0, has_support: true, support_entity: EntityId { slot: 1, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                match step_character(body, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, true, 9.0, true) {
+                                    err(e) => {
+                                        expect(is_oom_err(e))
+                                    }
+                                    ok(jb) => {
+                                        expect(not jb.grounded)
+                                        expect(jb.pos.y > 0.10)
+                                        expect(jb.jump_grace_ticks == JUMP_GRACE_MAX_TICKS)
+                                    }
+                                }
+                                var fast = default_body(Geometry.vec3(0.0, 5.0, 0.0), 0.35, 1.92)
+                                fast = CharacterBody { pos: fast.pos, vel: Geometry.vec3(0.0, -100.0, 0.0), radius: fast.radius, height: fast.height, grounded: false, ground_normal: fast.ground_normal, coyote_ticks: 0, jump_grace_ticks: 0, has_support: false, support_entity: EntityId { slot: 0, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                match step_character(fast, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                    err(e) => {
+                                        expect(is_excess_or_oom(e))
+                                    }
+                                    ok(_) => {
+                                        expect(false)
+                                    }
+                                }
+                            }
+                        } close list_free(take cols)
+                    }
+                }
+            } close free_collider_atlas(take atlas)
+        }
+    }
+}
+
+test "physics descending ground snap and coyote jump" {
+    match new_collider_atlas() {
+        err(_) => {
+            expect(true)
+        }
+        ok(a0) => {
+            with var atlas = a0 {
+                match list_new(PhysicsCollider, 4) {
+                    err(_) => {
+                        expect(true)
+                    }
+                    ok(cs0) => {
+                        with var cols = cs0 {
+                            let step_low = try_unwrap_collider(make_aabb_collider(EntityId { slot: 1, gen: 0 }, Geometry.vec3_zero(), Geometry.vec3_zero(), Aabb { min: Geometry.vec3(-5.0, -1.15, -5.0), max: Geometry.vec3(5.0, -0.15, 5.0) }, false, true))
+                            if is_ok(list_push(inout cols, step_low)) {
+                                var body = default_body(Geometry.vec3(0.0, 0.0, 0.0), 0.35, 1.92)
+                                body = CharacterBody { pos: body.pos, vel: Geometry.vec3(2.0, 0.0, 0.0), radius: body.radius, height: body.height, grounded: true, ground_normal: Geometry.vec3(0.0, 1.0, 0.0), coyote_ticks: COYOTE_MAX_TICKS, jump_grace_ticks: 0, has_support: true, support_entity: EntityId { slot: 1, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                match step_character(body, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, false, 9.0, true) {
+                                    err(e) => {
+                                        expect(is_oom_err(e))
+                                    }
+                                    ok(snapped) => {
+                                        expect(snapped.grounded)
+                                        expect(float_abs(snapped.pos.y + 0.15) < 0.02)
+                                    }
+                                }
+                                var air = default_body(Geometry.vec3(0.0, 2.0, 0.0), 0.35, 1.92)
+                                air = CharacterBody { pos: air.pos, vel: Geometry.vec3_zero(), radius: air.radius, height: air.height, grounded: false, ground_normal: Geometry.vec3(0.0, 1.0, 0.0), coyote_ticks: 3, jump_grace_ticks: 0, has_support: false, support_entity: EntityId { slot: 0, gen: 0 }, support_group_id: -1, excess_motion: false }
+                                match step_character(air, read atlas, read cols, 1.0 / 60.0, 20.0, DEFAULT_MAX_WALKABLE_COS, true, 9.0, true) {
+                                    err(e) => {
+                                        expect(is_oom_err(e))
+                                    }
+                                    ok(cj) => {
+                                        expect(not cj.grounded)
+                                        expect(cj.vel.y > 8.0)
+                                        expect(cj.coyote_ticks == 0)
+                                        expect(cj.jump_grace_ticks == JUMP_GRACE_MAX_TICKS)
+                                    }
+                                }
+                            }
+                        } close list_free(take cols)
+                    }
+                }
+            } close free_collider_atlas(take atlas)
+        }
+    }
+}
