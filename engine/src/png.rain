@@ -1,0 +1,326 @@
+module Png
+
+import ExportObj
+
+pub const MAX_PNG_WIDTH: Int = 1280
+pub const MAX_PNG_HEIGHT: Int = 1024
+pub const MAX_PNG_PIXELS: Int = 1048576
+pub const DEFLATE_BLOCK_MAX: Int = 65535
+
+derive(Eq)
+pub enum PngError {
+    Oom,
+    Io,
+    InvalidDimensions,
+    InvalidScanlines
+}
+
+wire(be) struct PngU32Wire {
+    val: u32
+}
+
+wire(be) struct PngIhdrWire {
+    width: u32,
+    height: u32,
+    bit_depth: u8,
+    color_type: u8,
+    compression: u8,
+    filter: u8,
+    interlace: u8
+}
+
+wire(le) struct DeflateStoredHdrWire {
+    bfinal: u8,
+    len: u16,
+    nlen: u16
+}
+
+fn build_crc32_table() -> Result(List(Int), PngError) {
+    var tbl = try map_err(list_new(Int, 256), |_| => PngError.Oom)
+    for n in 0 .. 256 {
+        var c = n
+        for k in 0 .. 8 {
+            if (c & 1) != 0 {
+                c = 3988292384 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        if not is_ok(list_push(inout tbl, c & 4294967295)) {
+            list_free(take tbl)
+            return err(PngError.Oom)
+        }
+    }
+    return ok(tbl)
+}
+
+fn crc32_update[r](tbl: read List(Int), crc_in: Int, data: Slice(r)) -> Int {
+    var c = crc_in & 4294967295
+    let n = slice_len(data)
+    for i in 0 .. n {
+        let b = unwrap_or(slice_byte_at(data, i), 0)
+        let idx = (c ^ b) & 255
+        let t = unwrap_or(list_get(read tbl, idx), 0)
+        c = t ^ ((c >> 8) & 16777215)
+    }
+    return c & 4294967295
+}
+
+pub fn crc32_slice[r](data: Slice(r)) -> Result(Int, PngError) {
+    with tbl = try build_crc32_table() {
+        let c = crc32_update(read tbl, 4294967295, data)
+        return ok((c ^ 4294967295) & 4294967295)
+    } close list_free(take tbl)
+}
+
+pub fn adler32_slice[r](data: Slice(r)) -> Int {
+    var s1 = 1
+    var s2 = 0
+    let n = slice_len(data)
+    var i = 0
+    while i < n {
+        var end = i +% 5552
+        if end > n {
+            end = n
+        }
+        for j in i .. end {
+            let b = unwrap_or(slice_byte_at(data, j), 0)
+            s1 = s1 +% b
+            s2 = s2 +% s1
+        }
+        s1 = unwrap_or(rem_checked(s1, 65521), 0)
+        s2 = unwrap_or(rem_checked(s2, 65521), 0)
+        i = end
+    }
+    return ((s2 & 65535) << 16) | (s1 & 65535)
+}
+
+fn append_png_chunk[r](out: inout ByteBuf, tbl: read List(Int), tag: Slice(static), payload: Slice(r)) -> Result(Unit, PngError) {
+    let plen = slice_len(payload)
+    if plen < 0 or plen > 4294967295 {
+        return err(PngError.InvalidScanlines)
+    }
+    try map_err(wire_append(inout out, PngU32Wire { val: plen }), |_| => PngError.Oom)
+    try map_err(buf_append_slice(inout out, tag), |_| => PngError.Oom)
+    try map_err(buf_append_slice(inout out, payload), |_| => PngError.Oom)
+    let c1 = crc32_update(read tbl, 4294967295, tag)
+    let c2 = crc32_update(read tbl, c1, payload)
+    let crc = (c2 ^ 4294967295) & 4294967295
+    return map_err(wire_append(inout out, PngU32Wire { val: crc }), |_| => PngError.Oom)
+}
+
+pub fn encode_scanlines_png(width: Int, height: Int, scanlines: read ByteBuf) -> Result(Bytes, PngError) {
+    if width < 1 or width > MAX_PNG_WIDTH or height < 1 or height > MAX_PNG_HEIGHT {
+        return err(PngError.InvalidDimensions)
+    }
+    let pixels = width *% height
+    if pixels < 1 or pixels > MAX_PNG_PIXELS {
+        return err(PngError.InvalidDimensions)
+    }
+    let expected_len = height *% (1 +% (width *% 3))
+    let actual_len = buf_len(read scanlines)
+    if actual_len != expected_len {
+        return err(PngError.InvalidScanlines)
+    }
+    with tbl = try build_crc32_table() {
+        let blocks = unwrap_or(div_checked(actual_len +% DEFLATE_BLOCK_MAX -% 1, DEFLATE_BLOCK_MAX), 1)
+        let idat_cap = 6 +% actual_len +% (blocks *% 5)
+        with var idat = try map_err(buf_new(idat_cap), |_| => PngError.Oom) {
+            try map_err(buf_push_byte(inout idat, 120), |_| => PngError.Oom)
+            try map_err(buf_push_byte(inout idat, 1), |_| => PngError.Oom)
+            var off = 0
+            while off < actual_len {
+                var take_n = actual_len -% off
+                if take_n > DEFLATE_BLOCK_MAX {
+                    take_n = DEFLATE_BLOCK_MAX
+                }
+                var bfin = 0
+                if off +% take_n >= actual_len {
+                    bfin = 1
+                }
+                if take_n < 0 or take_n > 65535 {
+                    return err(PngError.InvalidScanlines)
+                }
+                let nlen = (take_n ^ 65535) & 65535
+                try map_err(wire_append(inout idat, DeflateStoredHdrWire { bfinal: bfin, len: take_n, nlen: nlen }), |_| => PngError.Oom)
+                let sl = try map_err(buf_slice(read scanlines, off, take_n), |_| => PngError.InvalidScanlines)
+                try map_err(buf_append_slice(inout idat, sl), |_| => PngError.Oom)
+                off = off +% take_n
+            }
+            let full_sl = try map_err(buf_slice(read scanlines, 0, actual_len), |_| => PngError.InvalidScanlines)
+            let adler = adler32_slice(full_sl) & 4294967295
+            try map_err(wire_append(inout idat, PngU32Wire { val: adler }), |_| => PngError.Oom)
+            with var out = try map_err(buf_new(buf_len(read idat) +% 64), |_| => PngError.Oom) {
+                try map_err(buf_push_byte(inout out, 137), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 80), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 78), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 71), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 13), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 10), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 26), |_| => PngError.Oom)
+                try map_err(buf_push_byte(inout out, 10), |_| => PngError.Oom)
+                let ihdr = PngIhdrWire { width: width, height: height, bit_depth: 8, color_type: 2, compression: 0, filter: 0, interlace: 0 }
+                let ihdr_b = try map_err(wire_to_bytes(ihdr), |_| => PngError.Oom)
+                let ihdr_sl = try map_err(bytes_slice(read ihdr_b, 0, bytes_len(read ihdr_b)), |_| => PngError.Oom)
+                try append_png_chunk(inout out, read tbl, str_slice("IHDR"), ihdr_sl)
+                let idat_sl = try map_err(buf_slice(read idat, 0, buf_len(read idat)), |_| => PngError.Oom)
+                try append_png_chunk(inout out, read tbl, str_slice("IDAT"), idat_sl)
+                try append_png_chunk(inout out, read tbl, str_slice("IEND"), str_slice(""))
+                let final_sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => PngError.Oom)
+                return map_err(bytes_from_slice(final_sl), |_| => PngError.Oom)
+            } close buf_free(take out)
+        } close buf_free(take idat)
+    } close list_free(take tbl)
+}
+
+pub fn write_png_file(path: read Bytes, png_bytes: read Bytes) -> Result(Int, PngError) with Files {
+    if bytes_len(read path) == 0 {
+        return err(PngError.InvalidDimensions)
+    }
+    with f = try map_err(file_open(read path, 1), |c| {
+        if c == 2 {
+            return PngError.Oom
+        }
+        return PngError.Io
+    }) {
+        with var chunk = try map_err(buf_new(65536), |_| => PngError.Oom) {
+            let total = bytes_len(read png_bytes)
+            var off = 0
+            var written_total = 0
+            while off < total {
+                var take_n = total -% off
+                if take_n > OBJ_CHUNK_FLUSH {
+                    take_n = OBJ_CHUNK_FLUSH
+                }
+                let sl = try map_err(bytes_slice(read png_bytes, off, take_n), |_| => PngError.Oom)
+                try map_err(buf_append_slice(inout chunk, sl), |_| => PngError.Oom)
+                let w = try map_err(ExportObj.drain_buf_with(inout chunk, |b| => file_write_chunk(read f, read b)), |e| {
+                    if Eq.eq(read e, read ExportError.Oom) {
+                        return PngError.Oom
+                    }
+                    return PngError.Io
+                })
+                written_total = written_total +% w
+                off = off +% take_n
+            }
+            try map_err(file_sync_fd(read f), |c| {
+                if c == 2 {
+                    return PngError.Oom
+                }
+                return PngError.Io
+            })
+            return ok(written_total)
+        } close buf_free(take chunk)
+    } close file_close(take f)
+}
+
+test "png crc32 adler32 known answers multi-block deflate streaming and negatives" {
+    match crc32_slice(str_slice("123456789")) {
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read PngError.Oom))
+        }
+        ok(c) => {
+            expect_eq(c, 3421780262)
+        }
+    }
+    expect_eq(adler32_slice(str_slice("Wikipedia")), 300286872)
+    let w = 160
+    let h = 160
+    let row_len = 1 +% (w *% 3)
+    match buf_new(h *% row_len) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(s0) => {
+            with var scan = s0 {
+                var ok_fill = true
+                for y in 0 .. h {
+                    if ok_fill {
+                        if not is_ok(buf_push_byte(inout scan, 0)) {
+                            ok_fill = false
+                        }
+                        for x in 0 .. w {
+                            if ok_fill {
+                                let r = (x *% 2) & 255
+                                let g = (y *% 2) & 255
+                                let b = ((x +% y) & 255)
+                                if not is_ok(buf_push_byte(inout scan, r)) or not is_ok(buf_push_byte(inout scan, g)) or not is_ok(buf_push_byte(inout scan, b)) {
+                                    ok_fill = false
+                                }
+                            }
+                        }
+                    }
+                }
+                if not ok_fill {
+                    expect(sim_is_active())
+                } else {
+                    match encode_scanlines_png(w, h, read scan) {
+                        err(e) => {
+                            expect(sim_is_active())
+                            expect(Eq.eq(read e, read PngError.Oom))
+                        }
+                        ok(png1) => {
+                            match encode_scanlines_png(w, h, read scan) {
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read PngError.Oom))
+                                }
+                                ok(png2) => {
+                                    expect(bytes_eq(read png1, read png2))
+                                    expect(bytes_len(read png1) > 77000)
+                                    match bytes_slice(read png1, 0, 8) {
+                                        err(_) => {
+                                            expect(sim_is_active())
+                                        }
+                                        ok(sig_sl) => {
+                                            expect_eq(unwrap_or(slice_byte_at(sig_sl, 0), 0), 137)
+                                            expect_eq(unwrap_or(slice_byte_at(sig_sl, 1), 0), 80)
+                                            expect_eq(unwrap_or(slice_byte_at(sig_sl, 2), 0), 78)
+                                            expect_eq(unwrap_or(slice_byte_at(sig_sl, 3), 0), 71)
+                                        }
+                                    }
+                                    handle Files with MockFiles {
+                                        match write_png_file("/test_out.png", read png1) {
+                                            err(e) => {
+                                                expect(sim_is_active())
+                                                expect(Eq.eq(read e, read PngError.Oom) or Eq.eq(read e, read PngError.Io))
+                                            }
+                                            ok(written) => {
+                                                expect_eq(written, bytes_len(read png1))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    match encode_scanlines_png(0, 10, read scan) {
+                        ok(_) => {
+                            expect(false)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read PngError.InvalidDimensions))
+                        }
+                    }
+                    match encode_scanlines_png(1281, 10, read scan) {
+                        ok(_) => {
+                            expect(false)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read PngError.InvalidDimensions))
+                        }
+                    }
+                    match encode_scanlines_png(10, 10, read scan) {
+                        ok(_) => {
+                            expect(false)
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read PngError.InvalidScanlines))
+                        }
+                    }
+                }
+            } close buf_free(take scan)
+        }
+    }
+}
