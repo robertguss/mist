@@ -1452,6 +1452,7 @@ pub fn exec_step_pure_res[G: GameApp](app: inout G, world: inout World, req: rea
         }
         try GameApp.init(inout app, inout world)
     }
+    let start_tick = Mist.world_tick(read world)
     var ticks = req.ticks
     let rec_tape = bytes_len(read req.record_tape_path) > 0
     with var vis = try Mist.new_visitor() {
@@ -1462,10 +1463,13 @@ pub fn exec_step_pure_res[G: GameApp](app: inout G, world: inout World, req: rea
                     if req.has_replay {
                         with tape = try Mist.parse_tape_bytes(read req.replay_raw) {
                             if ticks == 0 {
-                                ticks = Mist.tape_tick_count(read tape)
+                                ticks = Mist.tape_tick_count(read tape) -% start_tick
+                                if ticks < 0 {
+                                    ticks = 0
+                                }
                             }
                             for t in 1 .. (ticks +% 1) {
-                                let inp = Mist.tape_input_at(read tape, t)
+                                let inp = Mist.tape_input_at(read tape, start_tick +% t)
                                 _ = Mist.advance_world_tick(inout world)
                                 GameApp.step(inout app, inout world, read inp)
                                 let need_cap = rec_tape and Mist.is_keyframe_tick(t, ticks, req.keyframe_interval)
@@ -1491,7 +1495,7 @@ pub fn exec_step_pure_res[G: GameApp](app: inout G, world: inout World, req: rea
                         } close Mist.free_tape(take tape)
                     } else {
                         for t in 1 .. (ticks +% 1) {
-                            let inp = Mist.tick_input_zero(t)
+                            let inp = Mist.tick_input_zero(start_tick +% t)
                             _ = Mist.advance_world_tick(inout world)
                             GameApp.step(inout app, inout world, read inp)
                             let need_cap = rec_tape and Mist.is_keyframe_tick(t, ticks, req.keyframe_interval)
