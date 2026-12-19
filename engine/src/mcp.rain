@@ -84,14 +84,14 @@ fn encode_result_raw(id_json: read Bytes, result_raw: Slice(static)) -> Result(B
     } close buf_free(take out)
 }
 
-fn encode_initialize_reply(id_json: read Bytes) -> Result(Bytes, McpError) {
+fn encode_initialize_reply(id_json: read Bytes, server_ver: Slice(static)) -> Result(Bytes, McpError) {
     with var out = try map_err(buf_new(256), |_| => McpError.Oom) {
         try map_err(buf_append_slice(inout out, str_slice("{\"jsonrpc\":\"2.0\",\"id\":")), |_| => McpError.Oom)
         try map_err(buf_append_bytes(inout out, read id_json), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice(",\"result\":{\"protocolVersion\":\"")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, MCP_PROTOCOL_VERSION), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"mist\",\"version\":\"")), |_| => McpError.Oom)
-        try map_err(buf_append_slice(inout out, MIST_VERSION), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, server_ver), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("\"}}}")), |_| => McpError.Oom)
         let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
         return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
@@ -447,7 +447,7 @@ fn encode_id_value(doc: read JsonDoc, id_idx: Int) -> Result(Bytes, McpError) {
     }
 }
 
-pub fn handle_json_line(line: read Bytes) -> Result(McpAction, McpError) {
+pub fn handle_json_line(line: read Bytes, server_ver: Slice(static)) -> Result(McpAction, McpError) {
     let sl = try map_err(bytes_slice(read line, 0, bytes_len(read line)), |_| => McpError.Oom)
     match Json.parse(sl) {
         err(e) => {
@@ -546,7 +546,7 @@ pub fn handle_json_line(line: read Bytes) -> Result(McpAction, McpError) {
                     return ok(noop_action())
                 }
                 if bytes_eq(read method, "initialize") {
-                    let rep = try encode_initialize_reply(read id_json)
+                    let rep = try encode_initialize_reply(read id_json, server_ver)
                     return ok(direct_reply_action(id_json, rep))
                 }
                 if bytes_eq(read method, "ping") {
@@ -788,7 +788,8 @@ fn bytes_contains_str(hay: read Bytes, needle: Slice(static)) -> Bool {
 }
 
 test "mcp protocol handles initialize notifications tools_list ping calls and errors" {
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}") {
+    let ver = str_slice("0.1.0-dev")
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -798,7 +799,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_contains_str(read a.reply_json, str_slice("\"name\":\"mist\"")))
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -806,7 +807,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect_eq(a.kind, MCP_ACT_NOOP)
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":\"t1\",\"method\":\"tools/list\"}") {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":\"t1\",\"method\":\"tools/list\"}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -825,7 +826,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(not bytes_contains_str(read a.reply_json, str_slice("mist_play")))
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}") {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -834,7 +835,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_eq(read a.reply_json, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"))
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_model_sheet\",\"arguments\":{\"model_id\":1,\"res\":\"preview\",\"workers\":4,\"size\":256,\"out\":\"/tmp/m1.png\"}}}") {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_model_sheet\",\"arguments\":{\"model_id\":1,\"res\":\"preview\",\"workers\":4,\"size\":256,\"out\":\"/tmp/m1.png\"}}}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -848,7 +849,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_eq(read a.req.out_path, "/tmp/m1.png"))
         }
     }
-    match handle_json_line("{not valid json") {
+    match handle_json_line("{not valid json", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -857,7 +858,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_contains_str(read a.reply_json, str_slice("-32700")))
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"unknown/method\"}") {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"unknown/method\"}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
@@ -866,7 +867,7 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_contains_str(read a.reply_json, str_slice("-32601")))
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_pins_list\",\"arguments\":{}}}") {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_pins_list\",\"arguments\":{}}}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }

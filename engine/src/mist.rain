@@ -11,7 +11,9 @@ import ExportObj
 import RenderPacket
 import Png
 import RenderCpu
-import std.Cli
+import Physics
+import MistCli
+import Mcp
 import std.Crypto
 import std.Fmt
 import std.Json
@@ -23,16 +25,7 @@ pub const MIST_VERSION: Slice(static) = str_slice("0.1.0-dev")
 pub const FIXED_TICK_HZ: Int = 60
 pub const FIXED_DT: Float64 = 0.016666666666666666
 pub const STATE_SCHEMA_VERSION: Int = 1
-pub const CMD_VERSION: Int = 0
-pub const CMD_CHECK_ASSETS: Int = 1
-pub const CMD_STEP: Int = 2
-pub const CMD_INSPECT: Int = 3
-pub const CMD_TEST: Int = 4
-pub const CMD_UNSUPPORTED: Int = 5
-pub const CMD_MODEL_CHECK: Int = 6
-pub const CMD_MODEL_EXPORT: Int = 7
-pub const CMD_MODEL_SHEET: Int = 8
-pub const CMD_SHOT: Int = 9
+pub const PHYSICS_MAX_WALKABLE_COS: Float64 = DEFAULT_MAX_WALKABLE_COS
 
 derive(Eq)
 pub enum MistError {
@@ -47,7 +40,8 @@ pub enum MistError {
     UnsupportedCommand,
     ModelInvalid,
     MeshInvalid,
-    RenderFailed
+    RenderFailed,
+    PhysicsFailed
 }
 
 pub trait GameApp {
@@ -59,34 +53,9 @@ pub trait GameApp {
     fn close_app(app: take Self) -> Unit
 }
 
-pub struct CliRequest {
-    kind: Int,
-    as_json: Bool,
-    ticks: Int,
-    keyframe_interval: Int,
-    scene_path: Bytes,
-    scene_raw: Bytes,
-    has_scene: Bool,
-    replay_path: Bytes,
-    replay_raw: Bytes,
-    has_replay: Bool,
-    restore_snap_path: Bytes,
-    restore_snap_raw: Bytes,
-    has_restore_snap: Bool,
-    save_snap_path: Bytes,
-    record_tape_path: Bytes,
-    inspect_target: Bytes,
-    test_target: Bytes,
-    unsupported_name: Bytes,
-    model_id: Int,
-    model_res: Int,
-    model_workers: Int,
-    export_format: Bytes,
-    out_path: Bytes,
-    no_cache: Bool,
-    sheet_size: Int,
-    shot_w: Int,
-    shot_h: Int
+pub struct CmdTextOut {
+    ok_flag: Bool,
+    payload: Bytes
 }
 
 pub value struct ShotEntity {
@@ -218,6 +187,101 @@ fn map_png_err(e: PngError) -> MistError {
             return MistError.Io
         }
     }
+}
+
+fn map_phys_err(e: PhysicsError) -> MistError {
+    match e {
+        PhysicsError.Oom => {
+            return MistError.Oom
+        }
+        PhysicsError.NonFinite => {
+            return MistError.NonFiniteState
+        }
+        _ => {
+            return MistError.PhysicsFailed
+        }
+    }
+}
+
+fn map_cli_err(e: MistCliError) -> MistError {
+    match e {
+        MistCliError.Oom => {
+            return MistError.Oom
+        }
+        MistCliError.Io => {
+            return MistError.Io
+        }
+        _ => {
+            return MistError.CliUsage
+        }
+    }
+}
+
+fn map_mcp_err(e: McpError) -> MistError {
+    match e {
+        McpError.Oom => {
+            return MistError.Oom
+        }
+        _ => {
+            return MistError.CliUsage
+        }
+    }
+}
+
+pub fn physics_default_body(pos: Vec3, radius: Float64, height: Float64) -> CharacterBody {
+    return Physics.default_body(pos, radius, height)
+}
+
+pub fn physics_new_atlas() -> Result(ColliderAtlas, MistError) {
+    return map_err(Physics.new_collider_atlas(), map_phys_err)
+}
+
+pub fn physics_free_atlas(atlas: take ColliderAtlas) -> Unit {
+    Physics.free_collider_atlas(take atlas)
+}
+
+pub fn physics_atlas_append_model(atlas: inout ColliderAtlas, model_id: Int, mdl: read SdfModel) -> Result(Unit, MistError) {
+    return map_err(Physics.atlas_append_sdf_model(inout atlas, model_id, read mdl), map_phys_err)
+}
+
+pub fn physics_atlas_find_group(atlas: read ColliderAtlas, model_id: Int, group_id: Int) -> Result(ColliderGroupDef, MistError) {
+    return map_err(Physics.atlas_find_group(read atlas, model_id, group_id), map_phys_err)
+}
+
+pub fn physics_atlas_group_count(atlas: read ColliderAtlas) -> Int {
+    return Physics.atlas_group_count(read atlas)
+}
+
+pub fn physics_make_collider(entity_id: EntityId, model_id: Int, group_id: Int, prev_tr: Transform, curr_tr: Transform, local_aabb: Aabb, is_moving: Bool, is_walkable: Bool) -> Result(PhysicsCollider, MistError) {
+    return map_err(Physics.make_collider(entity_id, model_id, group_id, prev_tr, curr_tr, local_aabb, is_moving, is_walkable), map_phys_err)
+}
+
+pub fn physics_make_aabb_collider(entity_id: EntityId, prev_pos: Vec3, curr_pos: Vec3, local_aabb: Aabb, is_moving: Bool, is_walkable: Bool) -> Result(PhysicsCollider, MistError) {
+    return map_err(Physics.make_aabb_collider(entity_id, prev_pos, curr_pos, local_aabb, is_moving, is_walkable), map_phys_err)
+}
+
+pub fn physics_step_character(body: CharacterBody, atlas: read ColliderAtlas, colliders: read List(PhysicsCollider), dt: Float64, gravity: Float64, max_walkable_cos: Float64, jump_pressed: Bool, jump_speed: Float64, fail_on_excess: Bool) -> Result(CharacterBody, MistError) {
+    return map_err(Physics.step_character(body, read atlas, read colliders, dt, gravity, max_walkable_cos, jump_pressed, jump_speed, fail_on_excess), map_phys_err)
+}
+
+pub fn mcp_read_next_line() -> McpLineRead with Stdio {
+    return Mcp.read_next_mcp_line()
+}
+
+pub fn mcp_handle_line(line: read Bytes) -> Result(McpAction, MistError) {
+    return map_err(Mcp.handle_json_line(read line, MIST_VERSION), map_mcp_err)
+}
+
+pub fn mcp_load_request_files(req: inout CliRequest) -> Result(Unit, MistError) with Files {
+    return map_err(MistCli.load_request_files(inout req), map_cli_err)
+}
+
+pub fn mcp_encode_tool_reply(id_json: read Bytes, payload: read Bytes, is_error: Bool) -> Result(Bytes, MistError) {
+    return map_err(Mcp.encode_tool_response_line(read id_json, read payload, is_error), map_mcp_err)
+}
+
+pub fn mcp_encode_error(id_json: read Bytes, code: Int, message: read Bytes) -> Result(Bytes, MistError) {
+    return map_err(Mcp.encode_error_line(read id_json, code, read message), map_mcp_err)
 }
 
 pub fn new_sdf_builder() -> Result(SdfBuilder, MistError) {
@@ -828,20 +892,15 @@ pub fn push_input_rle(runs: inout List(InputRun), inp: read TickInput) -> Result
 }
 
 pub fn version_banner() -> Result(Bytes, MistError) {
-    with var out = try map_err(buf_new(32), |_| => MistError.Oom) {
-        try map_err(Fmt.append_slice(inout out, str_slice("mist ")), |_| => MistError.Oom)
-        try map_err(Fmt.append_slice(inout out, MIST_VERSION), |_| => MistError.Oom)
-        let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => MistError.Oom)
-        return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-    } close buf_free(take out)
+    return map_err(MistCli.version_banner(MIST_VERSION), map_cli_err)
 }
 
 pub fn write_stdout_checked(msg: read Bytes) -> Bool with Stdio {
-    return stdio_write(read msg) >= 0
+    return MistCli.write_stdout_checked(read msg)
 }
 
 pub fn write_stderr_line(msg: read Bytes) -> Unit with Stdio {
-    _ = stdio_write_err(read msg)
+    MistCli.write_stderr_line(read msg)
 }
 
 pub fn error_exit_code(e: read MistError) -> Int {
@@ -858,57 +917,68 @@ pub fn error_exit_code(e: read MistError) -> Int {
     }
 }
 
-pub fn write_error(e: read MistError) -> Unit with Stdio {
+pub fn error_message_bytes(e: read MistError) -> Bytes {
     match read e {
         MistError.Oom => {
-            _ = stdio_write_err("mist: out of memory")
+            return "mist: out of memory"
         }
         MistError.CliUsage => {
-            _ = stdio_write_err("mist: invalid command line arguments")
+            return "mist: invalid command line arguments"
         }
         MistError.Io => {
-            _ = stdio_write_err("mist: file I/O error")
+            return "mist: file I/O error"
         }
         MistError.SceneInvalid => {
-            _ = stdio_write_err("mist: invalid scene JSON")
+            return "mist: invalid scene JSON"
         }
         MistError.ReplayInvalid => {
-            _ = stdio_write_err("mist: invalid replay tape")
+            return "mist: invalid replay tape"
         }
         MistError.SnapshotMismatch => {
-            _ = stdio_write_err("mist: snapshot mismatch")
+            return "mist: snapshot mismatch"
         }
         MistError.IncompatibleSchema => {
-            _ = stdio_write_err("mist: incompatible state_schema_version")
+            return "mist: incompatible state_schema_version"
         }
         MistError.NonFiniteState => {
-            _ = stdio_write_err("mist: non-finite floating-point value in simulation state")
+            return "mist: non-finite floating-point value in simulation state"
         }
         MistError.UnsupportedCommand => {
-            _ = stdio_write_err("mist: command not yet enabled in this phase")
+            return "mist: command not yet enabled in this phase"
         }
         MistError.ModelInvalid => {
-            _ = stdio_write_err("mist: invalid SDF model recipe or unknown model_id")
+            return "mist: invalid SDF model recipe or unknown model_id"
         }
         MistError.MeshInvalid => {
-            _ = stdio_write_err("mist: mesh extraction or manifold/coverage validation failed")
+            return "mist: mesh extraction or manifold/coverage validation failed"
         }
         MistError.RenderFailed => {
-            _ = stdio_write_err("mist: CPU rasterization or RenderPacket encoding failed")
+            return "mist: CPU rasterization or RenderPacket encoding failed"
+        }
+        MistError.PhysicsFailed => {
+            return "mist: physics solver rejected collider scale or motion bounds"
         }
     }
 }
 
-fn read_file_bytes(path: read Bytes) -> Result(Bytes, MistError) with Files {
-    with buf = try map_err(file_read_buf(read path, 4194304), |c| {
-        if c == 2 {
-            return MistError.Oom
-        }
-        return MistError.Io
-    }) {
-        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => MistError.Oom)
+pub fn format_mist_error_json(e: read MistError) -> Result(Bytes, MistError) {
+    let msg = error_message_bytes(read e)
+    with var b = try map_err(buf_new(128), |_| => MistError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("{\"ok\":false,\"error\":")), |_| => MistError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read msg), map_replay_err)
+        try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
         return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-    } close buf_free(take buf)
+    } close buf_free(take b)
+}
+
+pub fn write_error(e: read MistError) -> Unit with Stdio {
+    let msg = error_message_bytes(read e)
+    _ = stdio_write_err(read msg)
+}
+
+fn read_file_bytes(path: read Bytes) -> Result(Bytes, MistError) with Files {
+    return map_err(MistCli.read_file_bytes(read path), map_cli_err)
 }
 
 fn write_file_synced(path: read Bytes, data: read Bytes) -> Result(Unit, MistError) with Files {
@@ -925,444 +995,12 @@ fn write_file_synced(path: read Bytes, data: read Bytes) -> Result(Unit, MistErr
     } close buf_free(take b)
 }
 
-fn parse_nonneg_int_opt(val: read Bytes) -> Result(Int, MistError) {
-    let sl = try map_err(bytes_slice(read val, 0, bytes_len(read val)), |_| => MistError.Oom)
-    let n = try map_err(slice_parse_int(sl), |_| => MistError.CliUsage)
-    if n < 0 or n > MAX_REPLAY_TICKS {
-        return err(MistError.CliUsage)
-    }
-    return ok(n)
-}
-
-fn parse_model_res_opt(val: read Bytes) -> Result(Int, MistError) {
-    if bytes_eq(read val, "sim") {
-        return ok(GRID_SIM)
-    }
-    if bytes_eq(read val, "preview") {
-        return ok(GRID_PREVIEW)
-    }
-    if bytes_eq(read val, "high") {
-        return ok(GRID_HIGH)
-    }
-    let sl = try map_err(bytes_slice(read val, 0, bytes_len(read val)), |_| => MistError.Oom)
-    let n = try map_err(slice_parse_int(sl), |_| => MistError.CliUsage)
-    if n < 8 or n > MAX_GRID_DIM {
-        return err(MistError.CliUsage)
-    }
-    return ok(n)
-}
-
-fn make_empty_req(kind: Int, as_json: Bool) -> CliRequest {
-    return CliRequest { kind: kind, as_json: as_json, ticks: 0, keyframe_interval: 60, scene_path: "", scene_raw: "", has_scene: false, replay_path: "", replay_raw: "", has_replay: false, restore_snap_path: "", restore_snap_raw: "", has_restore_snap: false, save_snap_path: "", record_tape_path: "", inspect_target: "world", test_target: "", unsupported_name: "", model_id: 0, model_res: GRID_PREVIEW, model_workers: MESHER_WORKERS, export_format: "", out_path: "", no_cache: false, sheet_size: SHEET_DEFAULT_SIZE, shot_w: SHOT_DEFAULT_W, shot_h: SHOT_DEFAULT_H }
-}
-
 pub fn prepare_cli_request_from_args(argv: read List(Bytes)) -> Result(CliRequest, MistError) with Files {
-    with var vopts = try map_err(list_new(Bytes, 20), |_| => MistError.Oom) {
-        _ = try map_err(list_push(inout vopts, "--ticks"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--scene"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--replay"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--save-snap"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--restore-snap"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--record-tape"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--keyframe-interval"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--at"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--snap"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--tape"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--res"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--workers"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--format"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--out"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--size"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--width"), |_| => MistError.Oom)
-        _ = try map_err(list_push(inout vopts, "--height"), |_| => MistError.Oom)
-        let as_json = Cli.has_flag_with(read argv, read vopts, "--json")
-        let pcnt = Cli.positional_count_with(read argv, read vopts)
-        if pcnt == 0 {
-            return ok(make_empty_req(CMD_VERSION, as_json))
-        }
-        let cmd = try map_err(Cli.positional_at_with(read argv, read vopts, 0), |_| => MistError.CliUsage)
-        if bytes_eq(read cmd, "version") {
-            return ok(make_empty_req(CMD_VERSION, as_json))
-        }
-        if bytes_eq(read cmd, "check-assets") {
-            return ok(make_empty_req(CMD_CHECK_ASSETS, as_json))
-        }
-        if bytes_eq(read cmd, "step") {
-            var req = make_empty_req(CMD_STEP, as_json)
-            if pcnt >= 2 {
-                req.scene_path = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistError.CliUsage)
-            }
-            match Cli.get_option_with(read argv, read vopts, "--scene") {
-                ok(sp) => {
-                    req.scene_path = sp
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--ticks") {
-                ok(tv) => {
-                    req.ticks = try parse_nonneg_int_opt(read tv)
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--keyframe-interval") {
-                ok(kv) => {
-                    let k = try parse_nonneg_int_opt(read kv)
-                    if k < 1 {
-                        return err(MistError.CliUsage)
-                    }
-                    req.keyframe_interval = k
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--replay") {
-                ok(rp) => {
-                    req.replay_path = rp
-                    req.replay_raw = try read_file_bytes(read req.replay_path)
-                    req.has_replay = true
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--restore-snap") {
-                ok(sp) => {
-                    req.restore_snap_path = sp
-                    req.restore_snap_raw = try read_file_bytes(read req.restore_snap_path)
-                    req.has_restore_snap = true
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--save-snap") {
-                ok(sp) => {
-                    req.save_snap_path = sp
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--record-tape") {
-                ok(tp) => {
-                    req.record_tape_path = tp
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            if bytes_len(read req.scene_path) > 0 {
-                req.scene_raw = try read_file_bytes(read req.scene_path)
-                req.has_scene = true
-            }
-            return ok(req)
-        }
-        if bytes_eq(read cmd, "inspect") {
-            var req = make_empty_req(CMD_INSPECT, as_json)
-            if pcnt >= 2 {
-                req.inspect_target = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistError.CliUsage)
-            }
-            match Cli.get_option_with(read argv, read vopts, "--scene") {
-                ok(sp) => {
-                    req.scene_path = sp
-                    req.scene_raw = try read_file_bytes(read req.scene_path)
-                    req.has_scene = true
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--at") {
-                ok(tv) => {
-                    req.ticks = try parse_nonneg_int_opt(read tv)
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--snap") {
-                ok(sp) => {
-                    req.restore_snap_path = sp
-                    req.restore_snap_raw = try read_file_bytes(read req.restore_snap_path)
-                    req.has_restore_snap = true
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            return ok(req)
-        }
-        if bytes_eq(read cmd, "test") {
-            var req = make_empty_req(CMD_TEST, as_json)
-            if pcnt >= 2 {
-                req.test_target = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistError.CliUsage)
-            }
-            match Cli.get_option_with(read argv, read vopts, "--tape") {
-                ok(tp) => {
-                    req.test_target = tp
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            return ok(req)
-        }
-        if bytes_eq(read cmd, "model") {
-            if pcnt < 3 {
-                return err(MistError.CliUsage)
-            }
-            let sub = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistError.CliUsage)
-            let mid_b = try map_err(Cli.positional_at_with(read argv, read vopts, 2), |_| => MistError.CliUsage)
-            let mid = try parse_nonneg_int_opt(read mid_b)
-            var kind = CMD_MODEL_CHECK
-            if bytes_eq(read sub, "export") {
-                kind = CMD_MODEL_EXPORT
-            } else if bytes_eq(read sub, "sheet") {
-                kind = CMD_MODEL_SHEET
-            } else if not bytes_eq(read sub, "check") {
-                return err(MistError.CliUsage)
-            }
-            var req = make_empty_req(kind, as_json)
-            req.model_id = mid
-            req.no_cache = Cli.has_flag_with(read argv, read vopts, "--no-cache")
-            match Cli.get_option_with(read argv, read vopts, "--res") {
-                ok(rv) => {
-                    req.model_res = try parse_model_res_opt(read rv)
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--workers") {
-                ok(wv) => {
-                    let w = try parse_nonneg_int_opt(read wv)
-                    if w != 1 and w != 4 {
-                        return err(MistError.CliUsage)
-                    }
-                    req.model_workers = w
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            if kind == CMD_MODEL_EXPORT {
-                match Cli.get_option_with(read argv, read vopts, "--format") {
-                    ok(fv) => {
-                        if not bytes_eq(read fv, "obj") {
-                            return err(MistError.CliUsage)
-                        }
-                        req.export_format = fv
-                    }
-                    err(_) => {
-                        return err(MistError.CliUsage)
-                    }
-                }
-                match Cli.get_option_with(read argv, read vopts, "--out") {
-                    ok(op) => {
-                        if bytes_len(read op) == 0 {
-                            return err(MistError.CliUsage)
-                        }
-                        req.out_path = op
-                    }
-                    err(_) => {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            if kind == CMD_MODEL_SHEET {
-                match Cli.get_option_with(read argv, read vopts, "--size") {
-                    ok(sv) => {
-                        let sz = try parse_nonneg_int_opt(read sv)
-                        if sz < 64 or sz > SHEET_MAX_SIZE or (sz & 1) != 0 {
-                            return err(MistError.CliUsage)
-                        }
-                        req.sheet_size = sz
-                    }
-                    err(e) => {
-                        if not Eq.eq(read e, read CliError.NotFound) {
-                            return err(MistError.CliUsage)
-                        }
-                    }
-                }
-                match Cli.get_option_with(read argv, read vopts, "--out") {
-                    ok(op) => {
-                        if bytes_len(read op) == 0 {
-                            return err(MistError.CliUsage)
-                        }
-                        req.out_path = op
-                    }
-                    err(_) => {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            return ok(req)
-        }
-        if bytes_eq(read cmd, "shot") {
-            var req = make_empty_req(CMD_SHOT, as_json)
-            req.no_cache = Cli.has_flag_with(read argv, read vopts, "--no-cache")
-            if pcnt >= 2 {
-                req.scene_path = try map_err(Cli.positional_at_with(read argv, read vopts, 1), |_| => MistError.CliUsage)
-            }
-            match Cli.get_option_with(read argv, read vopts, "--scene") {
-                ok(sp) => {
-                    req.scene_path = sp
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--at") {
-                ok(tv) => {
-                    req.ticks = try parse_nonneg_int_opt(read tv)
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--replay") {
-                ok(rp) => {
-                    req.replay_path = rp
-                    req.replay_raw = try read_file_bytes(read req.replay_path)
-                    req.has_replay = true
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--snap") {
-                ok(sp) => {
-                    req.restore_snap_path = sp
-                    req.restore_snap_raw = try read_file_bytes(read req.restore_snap_path)
-                    req.has_restore_snap = true
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--res") {
-                ok(rv) => {
-                    req.model_res = try parse_model_res_opt(read rv)
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--workers") {
-                ok(wv) => {
-                    let w = try parse_nonneg_int_opt(read wv)
-                    if w != 1 and w != 4 {
-                        return err(MistError.CliUsage)
-                    }
-                    req.model_workers = w
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--width") {
-                ok(wv) => {
-                    let w = try parse_nonneg_int_opt(read wv)
-                    if w < 16 or w > SHOT_MAX_W {
-                        return err(MistError.CliUsage)
-                    }
-                    req.shot_w = w
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--height") {
-                ok(hv) => {
-                    let h = try parse_nonneg_int_opt(read hv)
-                    if h < 16 or h > SHOT_MAX_H {
-                        return err(MistError.CliUsage)
-                    }
-                    req.shot_h = h
-                }
-                err(e) => {
-                    if not Eq.eq(read e, read CliError.NotFound) {
-                        return err(MistError.CliUsage)
-                    }
-                }
-            }
-            match Cli.get_option_with(read argv, read vopts, "--out") {
-                ok(op) => {
-                    if bytes_len(read op) == 0 {
-                        return err(MistError.CliUsage)
-                    }
-                    req.out_path = op
-                }
-                err(_) => {
-                    return err(MistError.CliUsage)
-                }
-            }
-            if bytes_len(read req.scene_path) > 0 {
-                req.scene_raw = try read_file_bytes(read req.scene_path)
-                req.has_scene = true
-            }
-            return ok(req)
-        }
-        var req = make_empty_req(CMD_UNSUPPORTED, as_json)
-        req.unsupported_name = cmd
-        return ok(req)
-    } close list_free(take vopts)
+    return map_err(MistCli.prepare_cli_request_from_args(read argv), map_cli_err)
 }
 
 pub fn prepare_cli_request() -> Result(CliRequest, MistError) with Env, Files {
-    with var argv = try map_err(Cli.collect_args(), |e| {
-        if Eq.eq(read e, read CliError.Oom) {
-            return MistError.Oom
-        }
-        return MistError.CliUsage
-    }) {
-        return prepare_cli_request_from_args(read argv)
-    } close list_free(take argv)
+    return map_err(MistCli.prepare_cli_request(), map_cli_err)
 }
 
 fn has_suffix(s: read Bytes, suf: Slice(static)) -> Bool {
@@ -1376,7 +1014,7 @@ fn has_suffix(s: read Bytes, suf: Slice(static)) -> Bool {
     }
 }
 
-pub fn run_check_assets_io(as_json: Bool) -> Result(Int, MistError) with Stdio, Files {
+pub fn format_check_assets_io(as_json: Bool) -> Result(CmdTextOut, MistError) with Files {
     var scenes_checked = 0
     var tapes_checked = 0
     match dir_list("scenes") {
@@ -1394,7 +1032,7 @@ pub fn run_check_assets_io(as_json: Bool) -> Result(Int, MistError) with Stdio, 
                                 scenes_checked = scenes_checked +% 1
                             }
                             err(d) => {
-                                with var eb = try map_err(buf_new(128), |_| => MistError.Oom) {
+                                with var eb = try map_err(buf_new(160), |_| => MistError.Oom) {
                                     try map_err(buf_append_slice(inout eb, str_slice("scene error in ")), |_| => MistError.Oom)
                                     try map_err(buf_append_bytes(inout eb, read full), |_| => MistError.Oom)
                                     if bytes_len(read d.pointer) > 0 {
@@ -1403,11 +1041,20 @@ pub fn run_check_assets_io(as_json: Bool) -> Result(Int, MistError) with Stdio, 
                                     }
                                     try map_err(buf_append_slice(inout eb, str_slice(": ")), |_| => MistError.Oom)
                                     try map_err(buf_append_bytes(inout eb, read d.message), |_| => MistError.Oom)
-                                    let sl = try map_err(buf_slice(read eb, 0, buf_len(read eb)), |_| => MistError.Oom)
-                                    let msg = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-                                    _ = stdio_write_err(read msg)
+                                    let esl = try map_err(buf_slice(read eb, 0, buf_len(read eb)), |_| => MistError.Oom)
+                                    let emsg = try map_err(bytes_from_slice(esl), |_| => MistError.Oom)
+                                    if as_json {
+                                        with var jb = try map_err(buf_new(200), |_| => MistError.Oom) {
+                                            try map_err(buf_append_slice(inout jb, str_slice("{\"ok\":false,\"error\":")), |_| => MistError.Oom)
+                                            try map_err(Replay.append_json_escaped(inout jb, read emsg), map_replay_err)
+                                            try map_err(buf_push_byte(inout jb, 125), |_| => MistError.Oom)
+                                            let jsl = try map_err(buf_slice(read jb, 0, buf_len(read jb)), |_| => MistError.Oom)
+                                            let jmsg = try map_err(bytes_from_slice(jsl), |_| => MistError.Oom)
+                                            return ok(CmdTextOut { ok_flag: false, payload: jmsg })
+                                        } close buf_free(take jb)
+                                    }
+                                    return ok(CmdTextOut { ok_flag: false, payload: emsg })
                                 } close buf_free(take eb)
-                                return ok(1)
                             }
                         }
                     }
@@ -1432,8 +1079,10 @@ pub fn run_check_assets_io(as_json: Bool) -> Result(Int, MistError) with Stdio, 
                                 tapes_checked = tapes_checked +% 1
                             }
                             err(_) => {
-                                _ = stdio_write_err("replay tape validation failed")
-                                return ok(1)
+                                if as_json {
+                                    return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"replay tape validation failed\"}" })
+                                }
+                                return ok(CmdTextOut { ok_flag: false, payload: "replay tape validation failed" })
                             }
                         }
                     }
@@ -1458,11 +1107,20 @@ pub fn run_check_assets_io(as_json: Bool) -> Result(Int, MistError) with Stdio, 
         }
         let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => MistError.Oom)
         let msg = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-        if not write_stdout_checked(read msg) {
-            return ok(1)
-        }
-        return ok(0)
+        return ok(CmdTextOut { ok_flag: true, payload: msg })
     } close buf_free(take out)
+}
+
+pub fn run_check_assets_io(as_json: Bool) -> Result(Int, MistError) with Stdio, Files {
+    let res = try format_check_assets_io(as_json)
+    if not res.ok_flag {
+        _ = stdio_write_err(read res.payload)
+        return ok(1)
+    }
+    if not write_stdout_checked(read res.payload) {
+        return ok(1)
+    }
+    return ok(0)
 }
 
 pub fn finish_host_only(req: read CliRequest) -> Result(Int, MistError) with Stdio, Files {
@@ -1486,7 +1144,7 @@ pub fn finish_host_only(req: read CliRequest) -> Result(Int, MistError) with Std
     return ok(2)
 }
 
-pub fn finish_step_io(req: read CliRequest, out: read StepExecOut) -> Result(Int, MistError) with Stdio, Files {
+pub fn format_step_io(req: read CliRequest, out: read StepExecOut) -> Result(Bytes, MistError) with Files {
     if not out.ok_flag {
         return err(out.err_kind)
     }
@@ -1520,15 +1178,19 @@ pub fn finish_step_io(req: read CliRequest, out: read StepExecOut) -> Result(Int
             try map_err(buf_append_int(inout b, out.entity_count), |_| => MistError.Oom)
         }
         let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
-        let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-        if not write_stdout_checked(read line) {
-            return ok(1)
-        }
-        return ok(0)
+        return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
     } close buf_free(take b)
 }
 
-pub fn finish_inspect_io(req: read CliRequest, out: read InspectExecOut) -> Result(Int, MistError) with Stdio {
+pub fn finish_step_io(req: read CliRequest, out: read StepExecOut) -> Result(Int, MistError) with Stdio, Files {
+    let line = try format_step_io(read req, read out)
+    if not write_stdout_checked(read line) {
+        return ok(1)
+    }
+    return ok(0)
+}
+
+pub fn format_inspect_io(req: read CliRequest, out: read InspectExecOut) -> Result(Bytes, MistError) {
     if not out.ok_flag {
         return err(out.err_kind)
     }
@@ -1543,12 +1205,16 @@ pub fn finish_inspect_io(req: read CliRequest, out: read InspectExecOut) -> Resu
         try map_err(buf_append_bytes(inout b, read out.records_json), |_| => MistError.Oom)
         try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
         let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
-        let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-        if not write_stdout_checked(read line) {
-            return ok(1)
-        }
-        return ok(0)
+        return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
     } close buf_free(take b)
+}
+
+pub fn finish_inspect_io(req: read CliRequest, out: read InspectExecOut) -> Result(Int, MistError) with Stdio {
+    let line = try format_inspect_io(read req, read out)
+    if not write_stdout_checked(read line) {
+        return ok(1)
+    }
+    return ok(0)
 }
 
 pub fn collect_test_tape_paths(target: read Bytes) -> Result(List(Bytes), MistError) with Files {
@@ -1628,7 +1294,7 @@ pub fn collect_test_tape_paths(target: read Bytes) -> Result(List(Bytes), MistEr
 }
 
 pub fn load_tape_and_scene_raw(tape_path: read Bytes, base_dir: read Bytes) -> Result(CliRequest, MistError) with Files {
-    var r = make_empty_req(CMD_TEST, true)
+    var r = MistCli.make_empty_req(CMD_TEST, true)
     r.replay_path = try map_err(bytes_clone(read tape_path), |_| => MistError.Oom)
     r.replay_raw = try read_file_bytes(read tape_path)
     r.has_replay = true
@@ -1678,7 +1344,7 @@ pub fn append_tape_result_json(out: inout ByteBuf, idx: Int, tape_path: read Byt
     return map_err(buf_push_byte(inout out, 125), |_| => MistError.Oom)
 }
 
-pub fn finish_test_summary_io(all_ok: Bool, total: Int, passed: Int, failed: Int, results_buf: read ByteBuf) -> Result(Int, MistError) with Stdio {
+pub fn format_test_summary_json(all_ok: Bool, total: Int, passed: Int, failed: Int, results_buf: read ByteBuf) -> Result(Bytes, MistError) {
     with var out = try map_err(buf_new(buf_len(read results_buf) +% 128), |_| => MistError.Oom) {
         try map_err(buf_append_slice(inout out, str_slice("{\"ok\":")), |_| => MistError.Oom)
         try map_err(Fmt.append_bool(inout out, all_ok), |_| => MistError.Oom)
@@ -1693,15 +1359,19 @@ pub fn finish_test_summary_io(all_ok: Bool, total: Int, passed: Int, failed: Int
         try map_err(buf_append_slice(inout out, rsl), |_| => MistError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("]}")), |_| => MistError.Oom)
         let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => MistError.Oom)
-        let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-        if not write_stdout_checked(read line) {
-            return ok(1)
-        }
-        if all_ok {
-            return ok(0)
-        }
-        return ok(1)
+        return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
     } close buf_free(take out)
+}
+
+pub fn finish_test_summary_io(all_ok: Bool, total: Int, passed: Int, failed: Int, results_buf: read ByteBuf) -> Result(Int, MistError) with Stdio {
+    let line = try format_test_summary_json(all_ok, total, passed, failed, read results_buf)
+    if not write_stdout_checked(read line) {
+        return ok(1)
+    }
+    if all_ok {
+        return ok(0)
+    }
+    return ok(1)
 }
 
 pub fn make_step_err_out(e: MistError) -> StepExecOut {
@@ -1871,7 +1541,22 @@ pub fn exec_inspect_pure_res[G: GameApp](app: inout G, world: inout World, req: 
         try GameApp.init(inout app, inout world)
     }
     let start_t = Mist.world_tick(read world)
-    if req.ticks > start_t {
+    if req.has_replay {
+        with tape = try Mist.parse_tape_bytes(read req.replay_raw) {
+            var target_t = req.ticks
+            if target_t == 0 {
+                target_t = Mist.tape_tick_count(read tape)
+            }
+            if target_t > start_t {
+                let steps = target_t -% start_t
+                for s in 1 .. (steps +% 1) {
+                    let inp = Mist.tape_input_at(read tape, start_t +% s)
+                    _ = Mist.advance_world_tick(inout world)
+                    GameApp.step(inout app, inout world, read inp)
+                }
+            }
+        } close Mist.free_tape(take tape)
+    } else if req.ticks > start_t {
         let steps = req.ticks -% start_t
         for s in 1 .. (steps +% 1) {
             let inp = Mist.tick_input_zero(start_t +% s)
@@ -1997,7 +1682,7 @@ fn append_aabb_json(b: inout ByteBuf, box: Aabb) -> Result(Unit, MistError) {
     return map_err(buf_append_slice(inout b, str_slice("]}")), |_| => MistError.Oom)
 }
 
-pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, MistError) with Stdio, Files {
+pub fn format_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Bytes, MistError) with Files {
     if req.kind == CMD_MODEL_CHECK {
         with mesh = try extract_model(read mdl, req.model_res, req.model_workers) {
             let bounds = try map_err(Mesher.extracted_rest_bounds(read mesh), map_mesh_err)
@@ -2030,11 +1715,7 @@ pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, 
                 try append_aabb_json(inout b, bounds)
                 try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
                 let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
-                let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-                if not write_stdout_checked(read line) {
-                    return ok(1)
-                }
-                return ok(0)
+                return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
             } close buf_free(take b)
         } close free_extracted_model(take mesh)
     }
@@ -2089,11 +1770,7 @@ pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, 
                 try map_err(Replay.append_json_escaped(inout b, read img.png_sha256), map_replay_err)
                 try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
                 let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
-                let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-                if not write_stdout_checked(read line) {
-                    return ok(1)
-                }
-                return ok(0)
+                return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
             } close buf_free(take b)
         } close free_extracted_model(take mesh)
     }
@@ -2135,13 +1812,17 @@ pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, 
             try append_aabb_json(inout b, stats.bounds)
             try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
             let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
-            let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-            if not write_stdout_checked(read line) {
-                return ok(1)
-            }
-            return ok(0)
+            return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
         } close buf_free(take b)
     } close ExportObj.free_cached_extract(take cached)
+}
+
+pub fn finish_model_io(req: read CliRequest, mdl: read SdfModel) -> Result(Int, MistError) with Stdio, Files {
+    let line = try format_model_io(read req, read mdl)
+    if not write_stdout_checked(read line) {
+        return ok(1)
+    }
+    return ok(0)
 }
 
 pub fn free_shot_prep(p: take ShotPrepOut) -> Unit {
@@ -2299,7 +1980,7 @@ pub fn load_model_into_shot_atlas(req: read CliRequest, model_id: Int, mdl: read
     } close free_extracted_model(take mesh)
 }
 
-pub fn finish_shot_io(req: read CliRequest, prep: read ShotPrepOut, atlas: read MeshAtlas, instances: read List(PacketInstanceInput)) -> Result(Int, MistError) with Stdio, Files {
+pub fn format_shot_io(req: read CliRequest, prep: read ShotPrepOut, atlas: read MeshAtlas, instances: read List(PacketInstanceInput)) -> Result(Bytes, MistError) with Files {
     with pins = try map_err(list_new(PacketPinInput, 1), |_| => MistError.Oom) {
         let pkt = try map_err(RenderPacket.encode_packet(prep.tick, prep.tick, 1, prep.camera, req.shot_w, req.shot_h, read instances, read prep.lights, read pins), |_| => MistError.RenderFailed)
         let img = try map_err(RenderCpu.render_scene_shot_png(read pkt, read atlas), map_render_err)
@@ -2327,13 +2008,17 @@ pub fn finish_shot_io(req: read CliRequest, prep: read ShotPrepOut, atlas: read 
             try map_err(Replay.append_json_escaped(inout b, read img.png_sha256), map_replay_err)
             try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
             let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
-            let line = try map_err(bytes_from_slice(sl), |_| => MistError.Oom)
-            if not write_stdout_checked(read line) {
-                return ok(1)
-            }
-            return ok(0)
+            return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
         } close buf_free(take b)
     } close list_free(take pins)
+}
+
+pub fn finish_shot_io(req: read CliRequest, prep: read ShotPrepOut, atlas: read MeshAtlas, instances: read List(PacketInstanceInput)) -> Result(Int, MistError) with Stdio, Files {
+    let line = try format_shot_io(read req, read prep, read atlas, read instances)
+    if not write_stdout_checked(read line) {
+        return ok(1)
+    }
+    return ok(0)
 }
 
 pub fn exec_shot_prep_pure[G: GameApp](app: inout G, world: inout World, req: read CliRequest) -> Result(ShotPrepOut, MistError) {
@@ -2479,6 +2164,248 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                         } close list_free(take insts)
                     } close Mist.free_mesh_atlas(take atlas)
                 } close Mist.free_shot_prep(take prep)
+            }
+            if req.kind == CMD_MCP {
+                while true {
+                    let rd = Mist.mcp_read_next_line()
+                    if rd.kind == MCP_READ_EOF {
+                        return ok(0)
+                    }
+                    if rd.kind == MCP_READ_IO_ERR {
+                        return ok(1)
+                    }
+                    if rd.kind == MCP_READ_OVERSIZED {
+                        let er = try Mist.mcp_encode_error("null", JSONRPC_INVALID_REQUEST, "request line exceeds 262144 byte limit")
+                        if not Mist.write_stdout_checked(read er) {
+                            return ok(1)
+                        }
+                    } else if rd.kind == MCP_READ_PARTIAL_EOF {
+                        let er = try Mist.mcp_encode_error("null", JSONRPC_PARSE_ERROR, "unexpected EOF before newline")
+                        _ = Mist.write_stdout_checked(read er)
+                        return ok(0)
+                    } else {
+                        var act = try Mist.mcp_handle_line(read rd.line)
+                        if act.kind == MCP_ACT_DIRECT_REPLY {
+                            if not Mist.write_stdout_checked(read act.reply_json) {
+                                return ok(1)
+                            }
+                        } else if act.kind == MCP_ACT_TOOL_CALL {
+                            var payload: Bytes = ""
+                            var is_err = false
+                            match Mist.mcp_load_request_files(inout act.req) {
+                                err(e) => {
+                                    payload = try Mist.format_mist_error_json(read e)
+                                    is_err = true
+                                }
+                                ok(_) => {
+                                    if act.req.kind == CMD_CHECK_ASSETS {
+                                        match Mist.format_check_assets_io(true) {
+                                            ok(res) => {
+                                                payload = res.payload
+                                                is_err = not res.ok_flag
+                                            }
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                        }
+                                    } else if act.req.kind == CMD_STEP {
+                                        let out = when (inout app_c, inout world_c) {
+                                            yield Mist.exec_step_pure(inout app_c, inout world_c, read act.req)
+                                        }
+                                        match Mist.format_step_io(read act.req, read out) {
+                                            ok(s) => {
+                                                payload = s
+                                            }
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                        }
+                                    } else if act.req.kind == CMD_INSPECT {
+                                        let out = when (inout app_c, inout world_c) {
+                                            yield Mist.exec_inspect_pure(inout app_c, inout world_c, read act.req)
+                                        }
+                                        match Mist.format_inspect_io(read act.req, read out) {
+                                            ok(s) => {
+                                                payload = s
+                                            }
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                        }
+                                    } else if act.req.kind == CMD_TEST {
+                                        match Mist.collect_test_tape_paths(read act.req.test_target) {
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                            ok(tp0) => {
+                                                with tape_paths = tp0 {
+                                                    let n = list_len(read tape_paths)
+                                                    with var res_buf = try map_err(buf_new(256), |_| => MistError.Oom) {
+                                                        var passed = 0
+                                                        var failed = 0
+                                                        var had_err = false
+                                                        var err_v = MistError.Oom
+                                                        for i in 0 .. n {
+                                                            if not had_err {
+                                                                let tp = try map_err(list_get(read tape_paths, i), |_| => MistError.Oom)
+                                                                match Mist.load_tape_and_scene_raw(read tp, read act.req.test_target) {
+                                                                    err(e) => {
+                                                                        had_err = true
+                                                                        err_v = e
+                                                                    }
+                                                                    ok(treq) => {
+                                                                        let tout = when (inout app_c, inout world_c) {
+                                                                            yield Mist.exec_tape_pure(inout app_c, inout world_c, read treq)
+                                                                        }
+                                                                        if not tout.ok_flag {
+                                                                            had_err = true
+                                                                            err_v = tout.err_kind
+                                                                        } else {
+                                                                            if tout.diff.matched {
+                                                                                passed = passed +% 1
+                                                                            } else {
+                                                                                failed = failed +% 1
+                                                                            }
+                                                                            try Mist.append_tape_result_json(inout res_buf, i, read tp, read tout)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        if had_err {
+                                                            payload = try Mist.format_mist_error_json(read err_v)
+                                                            is_err = true
+                                                        } else {
+                                                            let all_ok = failed == 0 and n > 0
+                                                            payload = try Mist.format_test_summary_json(all_ok, n, passed, failed, read res_buf)
+                                                            is_err = not all_ok
+                                                        }
+                                                    } close buf_free(take res_buf)
+                                                } close list_free(take tape_paths)
+                                            }
+                                        }
+                                    } else if act.req.kind == CMD_MODEL_CHECK or act.req.kind == CMD_MODEL_EXPORT or act.req.kind == CMD_MODEL_SHEET {
+                                        let b_res = when (read app_c) {
+                                            yield Mist.exec_build_model_pure(read app_c, act.req.model_id)
+                                        }
+                                        match b_res {
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                            ok(b0) => {
+                                                with builder = b0 {
+                                                    match Mist.sdf_compile_model(read builder) {
+                                                        err(e) => {
+                                                            payload = try Mist.format_mist_error_json(read e)
+                                                            is_err = true
+                                                        }
+                                                        ok(m0) => {
+                                                            with mdl = m0 {
+                                                                match Mist.format_model_io(read act.req, read mdl) {
+                                                                    ok(s) => {
+                                                                        payload = s
+                                                                    }
+                                                                    err(e) => {
+                                                                        payload = try Mist.format_mist_error_json(read e)
+                                                                        is_err = true
+                                                                    }
+                                                                }
+                                                            } close Mist.sdf_free_model(take mdl)
+                                                        }
+                                                    }
+                                                } close Mist.free_sdf_builder(take builder)
+                                            }
+                                        }
+                                    } else if act.req.kind == CMD_SHOT {
+                                        let prep_res = when (inout app_c, inout world_c) {
+                                            yield Mist.exec_shot_prep_pure(inout app_c, inout world_c, read act.req)
+                                        }
+                                        match prep_res {
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                            ok(p0) => {
+                                                with prep = p0 {
+                                                    with var atlas = try Mist.new_mesh_atlas() {
+                                                        with var insts = try map_err(list_new(PacketInstanceInput, 64), |_| => MistError.Oom) {
+                                                            let umn = Mist.shot_prep_unique_model_count(read prep)
+                                                            var had_err = false
+                                                            var err_v = MistError.Oom
+                                                            for i in 0 .. umn {
+                                                                if not had_err {
+                                                                    let mid = Mist.shot_prep_unique_model_at(read prep, i)
+                                                                    let b_res = when (read app_c) {
+                                                                        yield Mist.exec_build_model_pure(read app_c, mid)
+                                                                    }
+                                                                    match b_res {
+                                                                        err(e) => {
+                                                                            had_err = true
+                                                                            err_v = e
+                                                                        }
+                                                                        ok(b0) => {
+                                                                            with builder = b0 {
+                                                                                match Mist.sdf_compile_model(read builder) {
+                                                                                    err(e) => {
+                                                                                        had_err = true
+                                                                                        err_v = e
+                                                                                    }
+                                                                                    ok(m0) => {
+                                                                                        with mdl = m0 {
+                                                                                            match Mist.load_model_into_shot_atlas(read act.req, mid, read mdl, read prep, inout atlas, inout insts) {
+                                                                                                ok(_) => {
+                                                                                                }
+                                                                                                err(e) => {
+                                                                                                    had_err = true
+                                                                                                    err_v = e
+                                                                                                }
+                                                                                            }
+                                                                                        } close Mist.sdf_free_model(take mdl)
+                                                                                    }
+                                                                                }
+                                                                            } close Mist.free_sdf_builder(take builder)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            if had_err {
+                                                                payload = try Mist.format_mist_error_json(read err_v)
+                                                                is_err = true
+                                                            } else {
+                                                                match Mist.format_shot_io(read act.req, read prep, read atlas, read insts) {
+                                                                    ok(s) => {
+                                                                        payload = s
+                                                                    }
+                                                                    err(e) => {
+                                                                        payload = try Mist.format_mist_error_json(read e)
+                                                                        is_err = true
+                                                                    }
+                                                                }
+                                                            }
+                                                        } close list_free(take insts)
+                                                    } close Mist.free_mesh_atlas(take atlas)
+                                                } close Mist.free_shot_prep(take prep)
+                                            }
+                                        }
+                                    } else {
+                                        payload = "{\"ok\":false,\"error\":\"unsupported tool\"}"
+                                        is_err = true
+                                    }
+                                }
+                            }
+                            let rep = try Mist.mcp_encode_tool_reply(read act.id_json, read payload, is_err)
+                            if not Mist.write_stdout_checked(read rep) {
+                                return ok(1)
+                            }
+                        }
+                    }
+                }
+                return ok(0)
             }
             return ok(2)
         } close Mist.free_world(take world_c)
