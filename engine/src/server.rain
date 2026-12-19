@@ -346,6 +346,54 @@ fn trim_ws_end[r](s: Slice(r), start_in: Int, end_in: Int) -> Int {
     return en
 }
 
+fn cookie_value_has_session[r, s](val: Slice(r), exp_sl: Slice(s)) -> Bool {
+    let vlen = slice_len(val)
+    var cur = 0
+    while cur < vlen {
+        var semi = cur
+        while semi < vlen {
+            if unwrap_or(slice_byte_at(val, semi), 0) == 59 {
+                break
+            }
+            semi = semi +% 1
+        }
+        let ps = trim_ws_bounds(val, cur, semi)
+        let pe = trim_ws_end(val, ps, semi)
+        var eq_pos = -1
+        for k in ps .. pe {
+            if unwrap_or(slice_byte_at(val, k), 0) == 61 {
+                eq_pos = k
+                break
+            }
+        }
+        if eq_pos > ps {
+            let ke = trim_ws_end(val, ps, eq_pos)
+            let vs = trim_ws_bounds(val, eq_pos +% 1, pe)
+            if (ke -% ps) == 12 {
+                match slice_sub_checked(val, ps, 12) {
+                    ok(ksl) => {
+                        if slice_eq(ksl, str_slice("mist_session")) {
+                            match slice_sub_checked(val, vs, pe -% vs) {
+                                ok(vsl) => {
+                                    if Crypto.ct_eq(vsl, exp_sl) {
+                                        return true
+                                    }
+                                }
+                                err(_) => {
+                                }
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+            }
+        }
+        cur = semi +% 1
+    }
+    return false
+}
+
 pub fn cookie_header_has_session[r](headers_block: Slice(r), expected_token: read Bytes) -> Bool {
     let tok_len = bytes_len(read expected_token)
     if tok_len == 0 {
@@ -356,89 +404,20 @@ pub fn cookie_header_has_session[r](headers_block: Slice(r), expected_token: rea
             return false
         }
         ok(exp_sl) => {
-            let n = slice_len(headers_block)
             var pos = 0
-            while pos < n {
-                var line_end = pos
-                while line_end < n {
-                    let b = unwrap_or(slice_byte_at(headers_block, line_end), 0)
-                    if b == 13 or b == 10 {
-                        break
+            while true {
+                match Http.header_get_from(headers_block, str_slice("Cookie"), pos) {
+                    err(_) => {
+                        return false
                     }
-                    line_end = line_end +% 1
-                }
-                var colon = -1
-                for i in pos .. line_end {
-                    if unwrap_or(slice_byte_at(headers_block, i), 0) == 58 {
-                        colon = i
-                        break
-                    }
-                }
-                if colon > pos {
-                    let name_len = colon -% pos
-                    if name_len == 6 {
-                        match slice_sub_checked(headers_block, pos, 6) {
-                            ok(nsl) => {
-                                if Ws.slice_eq_ascii_ci(nsl, str_slice("cookie")) {
-                                    var cur = colon +% 1
-                                    while cur < line_end {
-                                        var semi = cur
-                                        while semi < line_end {
-                                            if unwrap_or(slice_byte_at(headers_block, semi), 0) == 59 {
-                                                break
-                                            }
-                                            semi = semi +% 1
-                                        }
-                                        let ps = trim_ws_bounds(headers_block, cur, semi)
-                                        let pe = trim_ws_end(headers_block, ps, semi)
-                                        var eq_pos = -1
-                                        for k in ps .. pe {
-                                            if unwrap_or(slice_byte_at(headers_block, k), 0) == 61 {
-                                                eq_pos = k
-                                                break
-                                            }
-                                        }
-                                        if eq_pos > ps {
-                                            let ks = ps
-                                            let ke = trim_ws_end(headers_block, ks, eq_pos)
-                                            let vs = trim_ws_bounds(headers_block, eq_pos +% 1, pe)
-                                            let ve = pe
-                                            if (ke -% ks) == 12 {
-                                                match slice_sub_checked(headers_block, ks, 12) {
-                                                    ok(ksl) => {
-                                                        if slice_eq(ksl, str_slice("mist_session")) {
-                                                            match slice_sub_checked(headers_block, vs, ve -% vs) {
-                                                                ok(vsl) => {
-                                                                    if Crypto.ct_eq(vsl, exp_sl) {
-                                                                        return true
-                                                                    }
-                                                                }
-                                                                err(_) => {
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    err(_) => {
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        cur = semi +% 1
-                                    }
-                                }
-                            }
-                            err(_) => {
-                            }
+                    ok(m) => {
+                        if cookie_value_has_session(m.val, exp_sl) {
+                            return true
                         }
-                    }
-                }
-                pos = line_end
-                while pos < n {
-                    let b = unwrap_or(slice_byte_at(headers_block, pos), 0)
-                    if b == 13 or b == 10 {
-                        pos = pos +% 1
-                    } else {
-                        break
+                        if m.next_pos <= pos {
+                            return false
+                        }
+                        pos = m.next_pos
                     }
                 }
             }

@@ -994,7 +994,7 @@ fn append_json_pointer_index(base: read Bytes, idx: Int) -> Result(Bytes, Replay
     } close buf_free(take b)
 }
 
-fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, pointer: read Bytes) -> Result(Unit, JsonCheckErr) {
+fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, pointer: read Bytes, check_dups: Bool) -> Result(Unit, JsonCheckErr) {
     if depth > max_depth {
         match bytes_clone(read pointer) {
             ok(pc) => {
@@ -1018,19 +1018,21 @@ fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, p
                                 return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
                             }
                             ok(ei) => {
-                                for j in 0 .. i {
-                                    match Json.obj_entry_at(read doc, idx, j) {
-                                        err(_) => {
-                                            return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
-                                        }
-                                        ok(ej) => {
-                                            if bytes_eq(read ei.key, read ej.key) {
-                                                match append_json_pointer_segment(read pointer, read ei.key) {
-                                                    ok(child_ptr) => {
-                                                        return err(JsonCheckErr { is_depth: false, is_oom: false, pointer: child_ptr, key: ei.key })
-                                                    }
-                                                    err(_) => {
-                                                        return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                if check_dups {
+                                    for j in 0 .. i {
+                                        match Json.obj_entry_at(read doc, idx, j) {
+                                            err(_) => {
+                                                return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                            }
+                                            ok(ej) => {
+                                                if bytes_eq(read ei.key, read ej.key) {
+                                                    match append_json_pointer_segment(read pointer, read ei.key) {
+                                                        ok(child_ptr) => {
+                                                            return err(JsonCheckErr { is_depth: false, is_oom: false, pointer: child_ptr, key: ei.key })
+                                                        }
+                                                        err(_) => {
+                                                            return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1042,7 +1044,7 @@ fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, p
                                         return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
                                     }
                                     ok(child_ptr) => {
-                                        try validate_json_node(read doc, ei.val_idx, depth +% 1, max_depth, read child_ptr)
+                                        try validate_json_node(read doc, ei.val_idx, depth +% 1, max_depth, read child_ptr, check_dups)
                                     }
                                 }
                             }
@@ -1062,7 +1064,7 @@ fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, p
                                         return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
                                     }
                                     ok(child_ptr) => {
-                                        try validate_json_node(read doc, ci, depth +% 1, max_depth, read child_ptr)
+                                        try validate_json_node(read doc, ci, depth +% 1, max_depth, read child_ptr, check_dups)
                                     }
                                 }
                             }
@@ -1079,7 +1081,14 @@ fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, p
 }
 
 pub fn validate_json_doc(doc: read JsonDoc, max_depth: Int) -> Result(Unit, JsonCheckErr) {
-    return validate_json_node(read doc, Json.root_idx(read doc), 0, max_depth, "")
+    match Json.has_duplicate_keys(read doc) {
+        err(_) => {
+            return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+        }
+        ok(has_dups) => {
+            return validate_json_node(read doc, Json.root_idx(read doc), 0, max_depth, "", has_dups)
+        }
+    }
 }
 
 pub fn append_json_escaped(out: inout ByteBuf, s: read Bytes) -> Result(Unit, ReplayError) {

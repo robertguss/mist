@@ -2111,21 +2111,11 @@ pub fn exec_shot_prep_pure[G: GameApp](app: inout G, world: inout World, req: re
     } close Mist.free_visitor(take vis)
 }
 
-pub fn exec_build_model_pure[G: GameApp](app: read G, model_id: Int) -> Result(SdfBuilder, MistError) {
-    var b = try Mist.new_sdf_builder()
-    match GameApp.build_model(read app, model_id, inout b) {
-        ok(_) => {
-            return ok(b)
-        }
-        err(e) => {
-            Mist.free_sdf_builder(take b)
-            return err(e)
-        }
-    }
-}
-
-pub fn close_generic_app[G: GameApp](app: take G) -> Unit {
-    GameApp.close_app(take app)
+pub fn exec_compile_model_pure[G: GameApp](app: read G, model_id: Int) -> Result(SdfModel, MistError) {
+    with var b = try Mist.new_sdf_builder() {
+        try GameApp.build_model(read app, model_id, inout b)
+        return Mist.sdf_compile_model(read b)
+    } close Mist.free_sdf_builder(take b)
 }
 
 pub struct WorldSnapOut {
@@ -2902,14 +2892,12 @@ pub fn exec_pin_resolve_offline[G: GameApp](app_c: Cown(G), world_c: Cown(World)
                         let umn = Mist.shot_prep_unique_model_count(read prep)
                         for i in 0 .. umn {
                             let mid = Mist.shot_prep_unique_model_at(read prep, i)
-                            let b_res = when (read app_c) {
-                                yield Mist.exec_build_model_pure(read app_c, mid)
+                            let m_res = when (read app_c) {
+                                yield Mist.exec_compile_model_pure(read app_c, mid)
                             }
-                            with builder = try b_res {
-                                with mdl = try Mist.sdf_compile_model(read builder) {
-                                    _ = try Mist.load_model_into_play_cache(req.model_res, req.model_workers, not req.no_cache, mid, read mdl, inout cache)
-                                } close Mist.sdf_free_model(take mdl)
-                            } close Mist.free_sdf_builder(take builder)
+                            with mdl = try m_res {
+                                _ = try Mist.load_model_into_play_cache(req.model_res, req.model_workers, not req.no_cache, mid, read mdl, inout cache)
+                            } close Mist.sdf_free_model(take mdl)
                         }
                         try Mist.pins_ensure_dir()
                         let after_path = try Mist.play_make_artifact_path(read pin.id, str_slice("_after.png"))
@@ -3025,14 +3013,12 @@ pub fn exec_shot_with_pin[G: GameApp](app_c: Cown(G), world_c: Cown(World), req:
                             let umn = Mist.shot_prep_unique_model_count(read prep)
                             for i in 0 .. umn {
                                 let mid = Mist.shot_prep_unique_model_at(read prep, i)
-                                let b_res = when (read app_c) {
-                                    yield Mist.exec_build_model_pure(read app_c, mid)
+                                let m_res = when (read app_c) {
+                                    yield Mist.exec_compile_model_pure(read app_c, mid)
                                 }
-                                with builder = try b_res {
-                                    with mdl = try Mist.sdf_compile_model(read builder) {
-                                        try Mist.load_model_into_shot_atlas(read req, mid, read mdl, read prep, inout atlas, inout insts)
-                                    } close Mist.sdf_free_model(take mdl)
-                                } close Mist.free_sdf_builder(take builder)
+                                with mdl = try m_res {
+                                    try Mist.load_model_into_shot_atlas(read req, mid, read mdl, read prep, inout atlas, inout insts)
+                                } close Mist.sdf_free_model(take mdl)
                             }
                             let js = try Mist.format_shot_io(read req, read prep, read atlas, read insts)
                             return ok(CmdTextOut { ok_flag: true, payload: js })
@@ -3638,17 +3624,15 @@ pub fn exec_play_mode[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: rea
                 let umn = Mist.shot_prep_unique_model_count(read prep)
                 for i in 0 .. umn {
                     let mid = Mist.shot_prep_unique_model_at(read prep, i)
-                    let b_res = when (read app_c) {
-                        yield Mist.exec_build_model_pure(read app_c, mid)
+                    let m_res = when (read app_c) {
+                        yield Mist.exec_compile_model_pure(read app_c, mid)
                     }
-                    with builder = try b_res {
-                        with mdl = try Mist.sdf_compile_model(read builder) {
-                            let bo = try Mist.load_model_into_play_cache(req.model_res, req.model_workers, not req.no_cache, mid, read mdl, inout cache)
-                            when (inout hub_c) {
-                                _ = Mist.srv_hub_add_mesh_blob(inout hub_c, mid, read bo.mesh_sha256, read bo.blob)
-                            }
-                        } close Mist.sdf_free_model(take mdl)
-                    } close Mist.free_sdf_builder(take builder)
+                    with mdl = try m_res {
+                        let bo = try Mist.load_model_into_play_cache(req.model_res, req.model_workers, not req.no_cache, mid, read mdl, inout cache)
+                        when (inout hub_c) {
+                            _ = Mist.srv_hub_add_mesh_blob(inout hub_c, mid, read bo.mesh_sha256, read bo.blob)
+                        }
+                    } close Mist.sdf_free_model(take mdl)
                 }
                 with var hist = try Mist.play_new_history() {
                     _ = Mist.play_history_record_snap(inout hist, 0, read snap0.snap_json)
@@ -3781,14 +3765,12 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                 } close list_free(take tape_paths)
             }
             if req.kind == CMD_MODEL_CHECK or req.kind == CMD_MODEL_EXPORT or req.kind == CMD_MODEL_SHEET {
-                let b_res = when (read app_c) {
-                    yield Mist.exec_build_model_pure(read app_c, req.model_id)
+                let m_res = when (read app_c) {
+                    yield Mist.exec_compile_model_pure(read app_c, req.model_id)
                 }
-                with builder = try b_res {
-                    with mdl = try Mist.sdf_compile_model(read builder) {
-                        return Mist.finish_model_io(read req, read mdl)
-                    } close Mist.sdf_free_model(take mdl)
-                } close Mist.free_sdf_builder(take builder)
+                with mdl = try m_res {
+                    return Mist.finish_model_io(read req, read mdl)
+                } close Mist.sdf_free_model(take mdl)
             }
             if req.kind == CMD_SHOT {
                 if bytes_len(read req.pin_id) > 0 {
@@ -3810,14 +3792,12 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                             let umn = Mist.shot_prep_unique_model_count(read prep)
                             for i in 0 .. umn {
                                 let mid = Mist.shot_prep_unique_model_at(read prep, i)
-                                let b_res = when (read app_c) {
-                                    yield Mist.exec_build_model_pure(read app_c, mid)
+                                let m_res = when (read app_c) {
+                                    yield Mist.exec_compile_model_pure(read app_c, mid)
                                 }
-                                with builder = try b_res {
-                                    with mdl = try Mist.sdf_compile_model(read builder) {
-                                        try Mist.load_model_into_shot_atlas(read req, mid, read mdl, read prep, inout atlas, inout insts)
-                                    } close Mist.sdf_free_model(take mdl)
-                                } close Mist.free_sdf_builder(take builder)
+                                with mdl = try m_res {
+                                    try Mist.load_model_into_shot_atlas(read req, mid, read mdl, read prep, inout atlas, inout insts)
+                                } close Mist.sdf_free_model(take mdl)
                             }
                             return Mist.finish_shot_io(read req, read prep, read atlas, read insts)
                         } close list_free(take insts)
@@ -4004,36 +3984,26 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                                             }
                                         }
                                     } else if act.req.kind == CMD_MODEL_CHECK or act.req.kind == CMD_MODEL_EXPORT or act.req.kind == CMD_MODEL_SHEET {
-                                        let b_res = when (read app_c) {
-                                            yield Mist.exec_build_model_pure(read app_c, act.req.model_id)
+                                        let m_res = when (read app_c) {
+                                            yield Mist.exec_compile_model_pure(read app_c, act.req.model_id)
                                         }
-                                        match b_res {
+                                        match m_res {
                                             err(e) => {
                                                 payload = try Mist.format_mist_error_json(read e)
                                                 is_err = true
                                             }
-                                            ok(b0) => {
-                                                with builder = b0 {
-                                                    match Mist.sdf_compile_model(read builder) {
+                                            ok(m0) => {
+                                                with mdl = m0 {
+                                                    match Mist.format_model_io(read act.req, read mdl) {
+                                                        ok(s) => {
+                                                            payload = s
+                                                        }
                                                         err(e) => {
                                                             payload = try Mist.format_mist_error_json(read e)
                                                             is_err = true
                                                         }
-                                                        ok(m0) => {
-                                                            with mdl = m0 {
-                                                                match Mist.format_model_io(read act.req, read mdl) {
-                                                                    ok(s) => {
-                                                                        payload = s
-                                                                    }
-                                                                    err(e) => {
-                                                                        payload = try Mist.format_mist_error_json(read e)
-                                                                        is_err = true
-                                                                    }
-                                                                }
-                                                            } close Mist.sdf_free_model(take mdl)
-                                                        }
                                                     }
-                                                } close Mist.free_sdf_builder(take builder)
+                                                } close Mist.sdf_free_model(take mdl)
                                             }
                                         }
                                     } else if act.req.kind == CMD_SHOT {
@@ -4067,35 +4037,25 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                                                                 for i in 0 .. umn {
                                                                     if not had_err {
                                                                         let mid = Mist.shot_prep_unique_model_at(read prep, i)
-                                                                        let b_res = when (read app_c) {
-                                                                            yield Mist.exec_build_model_pure(read app_c, mid)
+                                                                        let m_res = when (read app_c) {
+                                                                            yield Mist.exec_compile_model_pure(read app_c, mid)
                                                                         }
-                                                                        match b_res {
+                                                                        match m_res {
                                                                             err(e) => {
                                                                                 had_err = true
                                                                                 err_v = e
                                                                             }
-                                                                            ok(b0) => {
-                                                                                with builder = b0 {
-                                                                                    match Mist.sdf_compile_model(read builder) {
+                                                                            ok(m0) => {
+                                                                                with mdl = m0 {
+                                                                                    match Mist.load_model_into_shot_atlas(read act.req, mid, read mdl, read prep, inout atlas, inout insts) {
+                                                                                        ok(_) => {
+                                                                                        }
                                                                                         err(e) => {
                                                                                             had_err = true
                                                                                             err_v = e
                                                                                         }
-                                                                                        ok(m0) => {
-                                                                                            with mdl = m0 {
-                                                                                                match Mist.load_model_into_shot_atlas(read act.req, mid, read mdl, read prep, inout atlas, inout insts) {
-                                                                                                    ok(_) => {
-                                                                                                    }
-                                                                                                    err(e) => {
-                                                                                                        had_err = true
-                                                                                                        err_v = e
-                                                                                                    }
-                                                                                                }
-                                                                                            } close Mist.sdf_free_model(take mdl)
-                                                                                        }
                                                                                     }
-                                                                                } close Mist.free_sdf_builder(take builder)
+                                                                                } close Mist.sdf_free_model(take mdl)
                                                                             }
                                                                         }
                                                                     }
@@ -4183,7 +4143,7 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
             }
             return ok(2)
         } close Mist.free_world(take world_c)
-    } close Mist.close_generic_app(take app_c)
+    } close GameApp.close_app(take app_c)
 }
 
 pub fn run_app[G: GameApp](app: take G) -> Int with Env, Stdio, Files, Clock, Net, Entropy {

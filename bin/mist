@@ -40,7 +40,7 @@ def find_rain_bin() -> str:
     cand = pathlib.Path.home() / ".local" / "bin" / "rain"
     if cand.is_file():
         return str(cand)
-    eprint("mist: 'rain' 0.11.0 executable not found on PATH")
+    eprint("mist: 'rain' 0.12.0+ executable not found on PATH")
     raise SystemExit(1)
 
 
@@ -469,7 +469,7 @@ def run_check_cmd(rain_bin: str, proj_dir: pathlib.Path, as_json: bool) -> int:
             sys.stderr.write(fmt_res.stderr)
         return fmt_res.returncode
     chk_res = subprocess.run(
-        [rain_bin, "check", "--forbid-comments", str(entry)],
+        [rain_bin, "check", "--forbid-comments"],
         cwd=str(proj_dir),
         text=True,
         capture_output=True,

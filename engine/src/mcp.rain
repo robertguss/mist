@@ -941,4 +941,82 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_contains_str(read a.reply_json, str_slice("-32602")))
         }
     }
+    handle Stdio with MockStdio {
+        match buf_new(2200) {
+            err(_) => {
+                expect(sim_is_active())
+            }
+            ok(b0) => {
+                with var req_buf = b0 {
+                    var ok_b = is_ok(buf_append_slice(inout req_buf, str_slice("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_pins_resolve\",\"arguments\":{\"id\":\"pin_001\",\"expected_rev\":1,\"reply\":\"")))
+                    for k in 0 .. 1500 {
+                        _ = k
+                        ok_b = ok_b and is_ok(buf_push_byte(inout req_buf, 120))
+                    }
+                    ok_b = ok_b and is_ok(buf_append_slice(inout req_buf, str_slice("\"}}}\n")))
+                    if ok_b {
+                        match buf_slice(read req_buf, 0, buf_len(read req_buf)) {
+                            err(_) => {
+                                expect(sim_is_active())
+                            }
+                            ok(rsl) => {
+                                match bytes_from_slice(rsl) {
+                                    err(_) => {
+                                        expect(sim_is_active())
+                                    }
+                                    ok(line_in) => {
+                                        expect(bytes_len(read line_in) > 1500)
+                                        stdio_mock_push_input(read line_in)
+                                        match buf_new(2200) {
+                                            err(_) => {
+                                                expect(sim_is_active())
+                                            }
+                                            ok(o0) => {
+                                                with var read_buf = o0 {
+                                                    match stdio_read_line(inout read_buf, 4096) {
+                                                        err(_) => {
+                                                            expect(sim_is_active())
+                                                        }
+                                                        ok(rn) => {
+                                                            expect_eq(rn, bytes_len(read line_in))
+                                                            match buf_slice(read read_buf, 0, rn) {
+                                                                err(_) => {
+                                                                    expect(sim_is_active())
+                                                                }
+                                                                ok(osl) => {
+                                                                    match bytes_from_slice(osl) {
+                                                                        err(_) => {
+                                                                            expect(sim_is_active())
+                                                                        }
+                                                                        ok(read_bytes) => {
+                                                                            match handle_json_line(read read_bytes, ver) {
+                                                                                err(e) => {
+                                                                                    expect(Eq.eq(read e, read McpError.Oom))
+                                                                                }
+                                                                                ok(act) => {
+                                                                                    expect_eq(act.kind, MCP_ACT_TOOL_CALL)
+                                                                                    expect_eq(act.req.kind, CMD_PINS_RESOLVE)
+                                                                                    expect_eq(bytes_len(read act.req.pin_reply), 1500)
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                } close buf_free(take read_buf)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        expect(sim_is_active())
+                    }
+                } close buf_free(take req_buf)
+            }
+        }
+    }
 }
