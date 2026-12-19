@@ -1,0 +1,726 @@
+module Ecs
+
+import Geometry
+
+pub const MAX_ENTITIES: Int = 65536
+pub const GEN_MAX_U32: Int = 4294967295
+pub const WORLD_SCHEMA_VERSION: Int = 1
+
+derive(Eq)
+pub enum EcsError {
+    Oom,
+    CapacityExceeded,
+    StaleEntity,
+    NonFiniteState,
+    DuplicateKey,
+    InvalidSnapshot
+}
+
+derive(Eq, Hash, Ord)
+pub value struct EntityId {
+    slot: u32,
+    gen: u32
+}
+
+derive(Eq)
+pub value struct SlotMeta {
+    gen: u32,
+    alive: Bool,
+    dense_row: u32
+}
+
+derive(Eq)
+pub value struct Transform {
+    pos: Vec3,
+    rot: Quat,
+    scale: Vec3
+}
+
+derive(Eq)
+pub value struct EntityMeta {
+    model_id: Int,
+    tag: Int
+}
+
+pub linear struct World {
+    slots: List(SlotMeta),
+    free_slots: List(Int),
+    dense_ids: List(EntityId),
+    dense_serials: List(Int),
+    dense_keys: List(Bytes),
+    dense_transforms: List(Transform),
+    dense_velocities: List(Vec3),
+    dense_meta: List(EntityMeta),
+    next_spawn_serial: Int,
+    tick: Int,
+    rng_state: Int
+}
+
+pub fn entity_id(slot: Int, gen: Int) -> Result(EntityId, EcsError) {
+    if slot < 0 or slot >= MAX_ENTITIES or gen < 0 or gen > GEN_MAX_U32 {
+        return err(EcsError.StaleEntity)
+    }
+    return ok(EntityId { slot: slot, gen: gen })
+}
+
+pub fn transform_identity() -> Transform {
+    return Transform { pos: Geometry.vec3_zero(), rot: Geometry.quat_identity(), scale: Geometry.vec3_one() }
+}
+
+pub fn transform_at(pos: Vec3) -> Transform {
+    return Transform { pos: Geometry.vec3_canon(pos), rot: Geometry.quat_identity(), scale: Geometry.vec3_one() }
+}
+
+pub fn transform_check_finite(t: Transform) -> Result(Transform, EcsError) {
+    match Geometry.vec3_check_finite(t.pos) {
+        err(_) => {
+            return err(EcsError.NonFiniteState)
+        }
+        ok(p) => {
+            match Geometry.quat_check_finite(t.rot) {
+                err(_) => {
+                    return err(EcsError.NonFiniteState)
+                }
+                ok(r) => {
+                    match Geometry.vec3_check_finite(t.scale) {
+                        err(_) => {
+                            return err(EcsError.NonFiniteState)
+                        }
+                        ok(s) => {
+                            return ok(Transform { pos: p, rot: r, scale: s })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn new_world() -> Result(World, EcsError) {
+    match list_new(SlotMeta, 16) {
+        err(_) => {
+            return err(EcsError.Oom)
+        }
+        ok(slots) => {
+            match list_new(Int, 16) {
+                err(_) => {
+                    list_free(take slots)
+                    return err(EcsError.Oom)
+                }
+                ok(free_slots) => {
+                    match list_new(EntityId, 16) {
+                        err(_) => {
+                            list_free(take free_slots)
+                            list_free(take slots)
+                            return err(EcsError.Oom)
+                        }
+                        ok(dense_ids) => {
+                            match list_new(Int, 16) {
+                                err(_) => {
+                                    list_free(take dense_ids)
+                                    list_free(take free_slots)
+                                    list_free(take slots)
+                                    return err(EcsError.Oom)
+                                }
+                                ok(dense_serials) => {
+                                    match list_new(Bytes, 16) {
+                                        err(_) => {
+                                            list_free(take dense_serials)
+                                            list_free(take dense_ids)
+                                            list_free(take free_slots)
+                                            list_free(take slots)
+                                            return err(EcsError.Oom)
+                                        }
+                                        ok(dense_keys) => {
+                                            match list_new(Transform, 16) {
+                                                err(_) => {
+                                                    list_free(take dense_keys)
+                                                    list_free(take dense_serials)
+                                                    list_free(take dense_ids)
+                                                    list_free(take free_slots)
+                                                    list_free(take slots)
+                                                    return err(EcsError.Oom)
+                                                }
+                                                ok(dense_transforms) => {
+                                                    match list_new(Vec3, 16) {
+                                                        err(_) => {
+                                                            list_free(take dense_transforms)
+                                                            list_free(take dense_keys)
+                                                            list_free(take dense_serials)
+                                                            list_free(take dense_ids)
+                                                            list_free(take free_slots)
+                                                            list_free(take slots)
+                                                            return err(EcsError.Oom)
+                                                        }
+                                                        ok(dense_velocities) => {
+                                                            match list_new(EntityMeta, 16) {
+                                                                err(_) => {
+                                                                    list_free(take dense_velocities)
+                                                                    list_free(take dense_transforms)
+                                                                    list_free(take dense_keys)
+                                                                    list_free(take dense_serials)
+                                                                    list_free(take dense_ids)
+                                                                    list_free(take free_slots)
+                                                                    list_free(take slots)
+                                                                    return err(EcsError.Oom)
+                                                                }
+                                                                ok(dense_meta) => {
+                                                                    return ok(World { slots: slots, free_slots: free_slots, dense_ids: dense_ids, dense_serials: dense_serials, dense_keys: dense_keys, dense_transforms: dense_transforms, dense_velocities: dense_velocities, dense_meta: dense_meta, next_spawn_serial: 1, tick: 0, rng_state: 1 })
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn free_world(w: take World) -> Unit {
+    let World { slots: s, free_slots: fs, dense_ids: di, dense_serials: ds, dense_keys: dk, dense_transforms: dt, dense_velocities: dv, dense_meta: dm, next_spawn_serial: _, tick: _, rng_state: _ } = w
+    list_free(take dm)
+    list_free(take dv)
+    list_free(take dt)
+    list_free(take dk)
+    list_free(take ds)
+    list_free(take di)
+    list_free(take fs)
+    list_free(take s)
+}
+
+pub fn reset_world(w: inout World, rng_seed: Int) -> Unit {
+    list_clear(inout w.slots)
+    list_clear(inout w.free_slots)
+    list_clear(inout w.dense_ids)
+    list_clear(inout w.dense_serials)
+    list_clear(inout w.dense_keys)
+    list_clear(inout w.dense_transforms)
+    list_clear(inout w.dense_velocities)
+    list_clear(inout w.dense_meta)
+    w.next_spawn_serial = 1
+    w.tick = 0
+    w.rng_state = rng_seed
+}
+
+pub fn entity_count(w: read World) -> Int {
+    return list_len(read w.dense_ids)
+}
+
+pub fn slot_count(w: read World) -> Int {
+    return list_len(read w.slots)
+}
+
+pub fn free_slot_count(w: read World) -> Int {
+    return list_len(read w.free_slots)
+}
+
+pub fn world_tick(w: read World) -> Int {
+    return w.tick
+}
+
+pub fn set_world_tick(w: inout World, tick: Int) -> Unit {
+    w.tick = tick
+}
+
+pub fn advance_tick(w: inout World) -> Int {
+    w.tick = w.tick +% 1
+    return w.tick
+}
+
+pub fn next_spawn_serial(w: read World) -> Int {
+    return w.next_spawn_serial
+}
+
+pub fn set_next_spawn_serial(w: inout World, serial: Int) -> Unit {
+    w.next_spawn_serial = serial
+}
+
+pub fn world_rng_state(w: read World) -> Int {
+    return w.rng_state
+}
+
+pub fn set_rng_seed(w: inout World, seed: Int) -> Unit {
+    w.rng_state = seed
+}
+
+fn ecs_ushr64(x: Int, k: Int) -> Int {
+    if k <= 0 {
+        return x
+    }
+    if k >= 64 {
+        return 0
+    }
+    let mask = (1 << (64 -% k)) -% 1
+    return (x >> k) & mask
+}
+
+pub fn next_rng_u64(w: inout World) -> Int {
+    let gamma = 0x1e3779b97f4a7c15 | (1 << 63)
+    let c1 = 0x3f58476d1ce4e5b9 | (1 << 63)
+    let c2 = 0x14d049bb133111eb | (1 << 63)
+    w.rng_state = w.rng_state +% gamma
+    var z = w.rng_state
+    z = (z ^ ecs_ushr64(z, 30)) *% c1
+    z = (z ^ ecs_ushr64(z, 27)) *% c2
+    return z ^ ecs_ushr64(z, 31)
+}
+
+fn resolve_row(w: read World, id: EntityId) -> Result(Int, EcsError) {
+    let s = id.slot
+    if s < 0 or s >= list_len(read w.slots) {
+        return err(EcsError.StaleEntity)
+    }
+    match list_get(read w.slots, s) {
+        err(_) => {
+            return err(EcsError.StaleEntity)
+        }
+        ok(meta) => {
+            if not meta.alive or meta.gen != id.gen {
+                return err(EcsError.StaleEntity)
+            }
+            let row = meta.dense_row
+            if row < 0 or row >= list_len(read w.dense_ids) {
+                return err(EcsError.StaleEntity)
+            }
+            return ok(row)
+        }
+    }
+}
+
+pub fn is_alive(w: read World, id: EntityId) -> Bool {
+    return is_ok(resolve_row(read w, id))
+}
+
+pub fn find_by_key(w: read World, key: read Bytes) -> Result(EntityId, EcsError) {
+    if bytes_len(read key) == 0 {
+        return err(EcsError.StaleEntity)
+    }
+    let n = list_len(read w.dense_keys)
+    var i = 0
+    while i < n {
+        match list_get(read w.dense_keys, i) {
+            ok(k) => {
+                if bytes_eq(read k, read key) {
+                    return map_err(list_get(read w.dense_ids, i), |_| => EcsError.StaleEntity)
+                }
+            }
+            err(_) => {
+                return err(EcsError.StaleEntity)
+            }
+        }
+        i = i +% 1
+    }
+    return err(EcsError.StaleEntity)
+}
+
+fn rollback_dense(w: inout World, target_len: Int) -> Unit {
+    while list_len(read w.dense_ids) > target_len {
+        _ = list_pop(inout w.dense_ids)
+    }
+    while list_len(read w.dense_serials) > target_len {
+        _ = list_pop(inout w.dense_serials)
+    }
+    while list_len(read w.dense_keys) > target_len {
+        _ = list_pop(inout w.dense_keys)
+    }
+    while list_len(read w.dense_transforms) > target_len {
+        _ = list_pop(inout w.dense_transforms)
+    }
+    while list_len(read w.dense_velocities) > target_len {
+        _ = list_pop(inout w.dense_velocities)
+    }
+    while list_len(read w.dense_meta) > target_len {
+        _ = list_pop(inout w.dense_meta)
+    }
+}
+
+pub fn spawn_entity(w: inout World, key: read Bytes, tr: Transform, vel: Vec3, model_id: Int, tag: Int) -> Result(EntityId, EcsError) {
+    let clean_tr = try transform_check_finite(tr)
+    let clean_vel = try map_err(Geometry.vec3_check_finite(vel), |_| => EcsError.NonFiniteState)
+    if bytes_len(read key) > 0 and is_ok(find_by_key(read w, read key)) {
+        return err(EcsError.DuplicateKey)
+    }
+    let row = list_len(read w.dense_ids)
+    if row < 0 or row >= MAX_ENTITIES {
+        return err(EcsError.CapacityExceeded)
+    }
+    let key_copy = try map_err(bytes_clone(read key), |_| => EcsError.Oom)
+    var reused = false
+    var slot_idx = 0
+    var gen_val = 0
+    if list_len(read w.free_slots) > 0 {
+        let popped = try map_err(list_pop(inout w.free_slots), |_| => EcsError.Oom)
+        if popped < 0 or popped >= list_len(read w.slots) {
+            return err(EcsError.InvalidSnapshot)
+        }
+        let sm = try map_err(list_get(read w.slots, popped), |_| => EcsError.InvalidSnapshot)
+        slot_idx = popped
+        gen_val = sm.gen
+        reused = true
+    } else {
+        let sc = list_len(read w.slots)
+        if sc < 0 or sc >= MAX_ENTITIES {
+            return err(EcsError.CapacityExceeded)
+        }
+        slot_idx = sc
+        gen_val = 0
+    }
+    if slot_idx < 0 or slot_idx >= MAX_ENTITIES or gen_val < 0 or gen_val > GEN_MAX_U32 {
+        return err(EcsError.CapacityExceeded)
+    }
+    let eid = EntityId { slot: slot_idx, gen: gen_val }
+    let serial = w.next_spawn_serial
+    let pushed_ok = is_ok(list_push(inout w.dense_ids, eid)) and is_ok(list_push(inout w.dense_serials, serial)) and is_ok(list_push(inout w.dense_keys, take key_copy)) and is_ok(list_push(inout w.dense_transforms, clean_tr)) and is_ok(list_push(inout w.dense_velocities, clean_vel)) and is_ok(list_push(inout w.dense_meta, EntityMeta { model_id: model_id, tag: tag }))
+    if not pushed_ok {
+        rollback_dense(inout w, row)
+        if reused {
+            _ = list_push(inout w.free_slots, slot_idx)
+        }
+        return err(EcsError.Oom)
+    }
+    let new_meta = SlotMeta { gen: gen_val, alive: true, dense_row: row }
+    if reused {
+        match list_set(inout w.slots, slot_idx, new_meta) {
+            err(_) => {
+                rollback_dense(inout w, row)
+                _ = list_push(inout w.free_slots, slot_idx)
+                return err(EcsError.Oom)
+            }
+            ok(_) => {
+            }
+        }
+    } else {
+        match list_push(inout w.slots, new_meta) {
+            err(_) => {
+                rollback_dense(inout w, row)
+                return err(EcsError.Oom)
+            }
+            ok(_) => {
+            }
+        }
+    }
+    w.next_spawn_serial = serial +% 1
+    return ok(eid)
+}
+
+pub fn despawn_entity(w: inout World, id: EntityId) -> Result(Unit, EcsError) {
+    let row = try resolve_row(read w, id)
+    let slot_idx = id.slot
+    let sm = try map_err(list_get(read w.slots, slot_idx), |_| => EcsError.StaleEntity)
+    let last = list_len(read w.dense_ids) -% 1
+    if last < 0 {
+        return err(EcsError.StaleEntity)
+    }
+    let will_reuse = sm.gen < GEN_MAX_U32
+    if will_reuse {
+        match list_push(inout w.free_slots, slot_idx) {
+            err(_) => {
+                return err(EcsError.Oom)
+            }
+            ok(_) => {
+            }
+        }
+    }
+    if row != last {
+        let moved_id = try map_err(list_get(read w.dense_ids, last), |_| => EcsError.StaleEntity)
+        let moved_slot = moved_id.slot
+        let moved_meta = try map_err(list_get(read w.slots, moved_slot), |_| => EcsError.StaleEntity)
+        if row < 0 or row >= MAX_ENTITIES or moved_meta.gen < 0 or moved_meta.gen > GEN_MAX_U32 {
+            if will_reuse {
+                _ = list_pop(inout w.free_slots)
+            }
+            return err(EcsError.StaleEntity)
+        }
+        _ = list_swap(inout w.dense_ids, row, last)
+        _ = list_swap(inout w.dense_serials, row, last)
+        _ = list_swap(inout w.dense_keys, row, last)
+        _ = list_swap(inout w.dense_transforms, row, last)
+        _ = list_swap(inout w.dense_velocities, row, last)
+        _ = list_swap(inout w.dense_meta, row, last)
+        _ = list_set(inout w.slots, moved_slot, SlotMeta { gen: moved_meta.gen, alive: true, dense_row: row })
+    }
+    _ = list_pop(inout w.dense_ids)
+    _ = list_pop(inout w.dense_serials)
+    _ = list_pop(inout w.dense_keys)
+    _ = list_pop(inout w.dense_transforms)
+    _ = list_pop(inout w.dense_velocities)
+    _ = list_pop(inout w.dense_meta)
+    var next_gen = sm.gen
+    if will_reuse {
+        next_gen = sm.gen +% 1
+    }
+    if next_gen < 0 or next_gen > GEN_MAX_U32 {
+        next_gen = GEN_MAX_U32
+    }
+    _ = list_set(inout w.slots, slot_idx, SlotMeta { gen: next_gen, alive: false, dense_row: 0 })
+    return ok(())
+}
+
+pub fn get_transform(w: read World, id: EntityId) -> Result(Transform, EcsError) {
+    let row = try resolve_row(read w, id)
+    return map_err(list_get(read w.dense_transforms, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn set_transform(w: inout World, id: EntityId, tr: Transform) -> Result(Unit, EcsError) {
+    let clean = try transform_check_finite(tr)
+    let row = try resolve_row(read w, id)
+    return map_err(list_set(inout w.dense_transforms, row, clean), |_| => EcsError.StaleEntity)
+}
+
+pub fn get_velocity(w: read World, id: EntityId) -> Result(Vec3, EcsError) {
+    let row = try resolve_row(read w, id)
+    return map_err(list_get(read w.dense_velocities, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn set_velocity(w: inout World, id: EntityId, vel: Vec3) -> Result(Unit, EcsError) {
+    let clean = try map_err(Geometry.vec3_check_finite(vel), |_| => EcsError.NonFiniteState)
+    let row = try resolve_row(read w, id)
+    return map_err(list_set(inout w.dense_velocities, row, clean), |_| => EcsError.StaleEntity)
+}
+
+pub fn get_meta(w: read World, id: EntityId) -> Result(EntityMeta, EcsError) {
+    let row = try resolve_row(read w, id)
+    return map_err(list_get(read w.dense_meta, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn set_meta(w: inout World, id: EntityId, meta: EntityMeta) -> Result(Unit, EcsError) {
+    let row = try resolve_row(read w, id)
+    return map_err(list_set(inout w.dense_meta, row, meta), |_| => EcsError.StaleEntity)
+}
+
+pub fn slot_meta_at(w: read World, slot: Int) -> Result(SlotMeta, EcsError) {
+    return map_err(list_get(read w.slots, slot), |_| => EcsError.StaleEntity)
+}
+
+pub fn free_slot_at(w: read World, idx: Int) -> Result(Int, EcsError) {
+    return map_err(list_get(read w.free_slots, idx), |_| => EcsError.StaleEntity)
+}
+
+pub fn entity_id_at_row(w: read World, row: Int) -> Result(EntityId, EcsError) {
+    return map_err(list_get(read w.dense_ids, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn entity_serial_at_row(w: read World, row: Int) -> Result(Int, EcsError) {
+    return map_err(list_get(read w.dense_serials, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn entity_key_at_row(w: read World, row: Int) -> Result(Bytes, EcsError) {
+    return map_err(list_get(read w.dense_keys, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn transform_at_row(w: read World, row: Int) -> Result(Transform, EcsError) {
+    return map_err(list_get(read w.dense_transforms, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn velocity_at_row(w: read World, row: Int) -> Result(Vec3, EcsError) {
+    return map_err(list_get(read w.dense_velocities, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn meta_at_row(w: read World, row: Int) -> Result(EntityMeta, EcsError) {
+    return map_err(list_get(read w.dense_meta, row), |_| => EcsError.StaleEntity)
+}
+
+pub fn push_raw_slot(w: inout World, gen: Int, alive: Bool, dense_row: Int) -> Result(Unit, EcsError) {
+    if list_len(read w.slots) >= MAX_ENTITIES or gen < 0 or gen > GEN_MAX_U32 or dense_row < 0 or dense_row >= MAX_ENTITIES {
+        return err(EcsError.InvalidSnapshot)
+    }
+    _ = try map_err(list_push(inout w.slots, SlotMeta { gen: gen, alive: alive, dense_row: dense_row }), |_| => EcsError.Oom)
+    return ok(())
+}
+
+pub fn push_raw_free_slot(w: inout World, slot: Int) -> Result(Unit, EcsError) {
+    if slot < 0 or slot >= MAX_ENTITIES {
+        return err(EcsError.InvalidSnapshot)
+    }
+    _ = try map_err(list_push(inout w.free_slots, slot), |_| => EcsError.Oom)
+    return ok(())
+}
+
+pub fn push_raw_row(w: inout World, id: EntityId, serial: Int, key: read Bytes, tr: Transform, vel: Vec3, meta: EntityMeta) -> Result(Unit, EcsError) {
+    let clean_tr = try transform_check_finite(tr)
+    let clean_vel = try map_err(Geometry.vec3_check_finite(vel), |_| => EcsError.NonFiniteState)
+    let prev = list_len(read w.dense_ids)
+    if prev >= MAX_ENTITIES {
+        return err(EcsError.InvalidSnapshot)
+    }
+    let kcopy = try map_err(bytes_clone(read key), |_| => EcsError.Oom)
+    let ok_all = is_ok(list_push(inout w.dense_ids, id)) and is_ok(list_push(inout w.dense_serials, serial)) and is_ok(list_push(inout w.dense_keys, take kcopy)) and is_ok(list_push(inout w.dense_transforms, clean_tr)) and is_ok(list_push(inout w.dense_velocities, clean_vel)) and is_ok(list_push(inout w.dense_meta, meta))
+    if not ok_all {
+        rollback_dense(inout w, prev)
+        return err(EcsError.Oom)
+    }
+    return ok(())
+}
+
+pub fn validate_invariants(w: read World) -> Result(Unit, EcsError) {
+    let sc = list_len(read w.slots)
+    let lc = list_len(read w.dense_ids)
+    let fc = list_len(read w.free_slots)
+    if sc > MAX_ENTITIES or lc > MAX_ENTITIES or fc > sc {
+        return err(EcsError.InvalidSnapshot)
+    }
+    if list_len(read w.dense_serials) != lc or list_len(read w.dense_keys) != lc or list_len(read w.dense_transforms) != lc or list_len(read w.dense_velocities) != lc or list_len(read w.dense_meta) != lc {
+        return err(EcsError.InvalidSnapshot)
+    }
+    var alive_slots = 0
+    for s in 0 .. sc {
+        let sm = try map_err(list_get(read w.slots, s), |_| => EcsError.InvalidSnapshot)
+        if sm.alive {
+            alive_slots = alive_slots +% 1
+            if sm.dense_row < 0 or sm.dense_row >= lc {
+                return err(EcsError.InvalidSnapshot)
+            }
+            let rid = try map_err(list_get(read w.dense_ids, sm.dense_row), |_| => EcsError.InvalidSnapshot)
+            if rid.slot != s or rid.gen != sm.gen {
+                return err(EcsError.InvalidSnapshot)
+            }
+        }
+    }
+    if alive_slots != lc {
+        return err(EcsError.InvalidSnapshot)
+    }
+    for i in 0 .. fc {
+        let fs = try map_err(list_get(read w.free_slots, i), |_| => EcsError.InvalidSnapshot)
+        if fs < 0 or fs >= sc {
+            return err(EcsError.InvalidSnapshot)
+        }
+        let fsm = try map_err(list_get(read w.slots, fs), |_| => EcsError.InvalidSnapshot)
+        if fsm.alive {
+            return err(EcsError.InvalidSnapshot)
+        }
+        for j in 0 .. i {
+            let prev = try map_err(list_get(read w.free_slots, j), |_| => EcsError.InvalidSnapshot)
+            if prev == fs {
+                return err(EcsError.InvalidSnapshot)
+            }
+        }
+    }
+    for r in 0 .. lc {
+        let id = try map_err(list_get(read w.dense_ids, r), |_| => EcsError.InvalidSnapshot)
+        if id.slot < 0 or id.slot >= sc {
+            return err(EcsError.InvalidSnapshot)
+        }
+        let sm = try map_err(list_get(read w.slots, id.slot), |_| => EcsError.InvalidSnapshot)
+        if not sm.alive or sm.gen != id.gen or sm.dense_row != r {
+            return err(EcsError.InvalidSnapshot)
+        }
+    }
+    return ok(())
+}
+
+pub fn copy_world_from(dst: inout World, src: read World) -> Result(Unit, EcsError) {
+    try validate_invariants(read src)
+    reset_world(inout dst, src.rng_state)
+    let sc = list_len(read src.slots)
+    for i in 0 .. sc {
+        let sm = try map_err(list_get(read src.slots, i), |_| => EcsError.InvalidSnapshot)
+        match list_push(inout dst.slots, sm) {
+            err(_) => {
+                reset_world(inout dst, 1)
+                return err(EcsError.Oom)
+            }
+            ok(_) => {
+            }
+        }
+    }
+    let fc = list_len(read src.free_slots)
+    for i in 0 .. fc {
+        let fs = try map_err(list_get(read src.free_slots, i), |_| => EcsError.InvalidSnapshot)
+        match list_push(inout dst.free_slots, fs) {
+            err(_) => {
+                reset_world(inout dst, 1)
+                return err(EcsError.Oom)
+            }
+            ok(_) => {
+            }
+        }
+    }
+    let lc = list_len(read src.dense_ids)
+    for i in 0 .. lc {
+        let id = try map_err(list_get(read src.dense_ids, i), |_| => EcsError.InvalidSnapshot)
+        let ser = try map_err(list_get(read src.dense_serials, i), |_| => EcsError.InvalidSnapshot)
+        let key = try map_err(list_get(read src.dense_keys, i), |_| => EcsError.InvalidSnapshot)
+        let tr = try map_err(list_get(read src.dense_transforms, i), |_| => EcsError.InvalidSnapshot)
+        let vel = try map_err(list_get(read src.dense_velocities, i), |_| => EcsError.InvalidSnapshot)
+        let meta = try map_err(list_get(read src.dense_meta, i), |_| => EcsError.InvalidSnapshot)
+        match push_raw_row(inout dst, id, ser, read key, tr, vel, meta) {
+            err(e) => {
+                reset_world(inout dst, 1)
+                return err(e)
+            }
+            ok(_) => {
+            }
+        }
+    }
+    dst.next_spawn_serial = src.next_spawn_serial
+    dst.tick = src.tick
+    dst.rng_state = src.rng_state
+    return ok(())
+}
+
+test "middle entity deletion swap-removes and slot reuse rejects stale EntityId" {
+    match new_world() {
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read EcsError.Oom))
+        }
+        ok(w0) => {
+            with var w = w0 {
+                let e0 = try map_err(spawn_entity(inout w, "a", transform_at(Geometry.vec3(1.0, 0.0, 0.0)), Geometry.vec3_zero(), 1, 1), |_| => 1)
+                let e1 = try map_err(spawn_entity(inout w, "b", transform_at(Geometry.vec3(2.0, 0.0, 0.0)), Geometry.vec3_zero(), 2, 2), |_| => 2)
+                let e2 = try map_err(spawn_entity(inout w, "c", transform_at(Geometry.vec3(3.0, 0.0, 0.0)), Geometry.vec3_zero(), 3, 3), |_| => 3)
+                expect_eq(entity_count(read w), 3)
+                try map_err(despawn_entity(inout w, e1), |_| => 4)
+                expect_eq(entity_count(read w), 2)
+                expect(not is_alive(read w, e1))
+                expect(is_alive(read w, e0))
+                expect(is_alive(read w, e2))
+                expect(not is_ok(despawn_entity(inout w, e1)))
+                let t2 = try map_err(get_transform(read w, e2), |_| => 5)
+                expect(t2.pos.x == 3.0)
+                let e3 = try map_err(spawn_entity(inout w, "d", transform_at(Geometry.vec3(4.0, 0.0, 0.0)), Geometry.vec3_zero(), 4, 4), |_| => 6)
+                expect_eq(e3.slot, e1.slot)
+                expect_eq(e3.gen, 1)
+                expect(not is_alive(read w, e1))
+                expect(not is_ok(get_transform(read w, e1)))
+                expect(is_alive(read w, e3))
+                expect_eq(next_spawn_serial(read w), 5)
+                try map_err(validate_invariants(read w), |_| => 7)
+            } close free_world(take w)
+        }
+    }
+}
+
+test "u32 generation exhaustion retires slot and rejects duplicate keys or NaN" {
+    match new_world() {
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read EcsError.Oom))
+        }
+        ok(w0) => {
+            with var w = w0 {
+                try map_err(push_raw_slot(inout w, GEN_MAX_U32, true, 0), |_| => 1)
+                let maxed = try map_err(entity_id(0, GEN_MAX_U32), |_| => 2)
+                try map_err(push_raw_row(inout w, maxed, 1, "maxed", transform_identity(), Geometry.vec3_zero(), EntityMeta { model_id: 0, tag: 0 }), |_| => 3)
+                set_next_spawn_serial(inout w, 2)
+                try map_err(validate_invariants(read w), |_| => 4)
+                try map_err(despawn_entity(inout w, maxed), |_| => 5)
+                expect_eq(free_slot_count(read w), 0)
+                let fresh = try map_err(spawn_entity(inout w, "fresh", transform_identity(), Geometry.vec3_zero(), 0, 0), |_| => 6)
+                expect_eq(fresh.slot, 1)
+                expect_eq(fresh.gen, 0)
+                expect(not is_ok(spawn_entity(inout w, "fresh", transform_identity(), Geometry.vec3_zero(), 0, 0)))
+                let nan_v = float_from_bits(9221120237041090560)
+                expect(not is_ok(set_velocity(inout w, fresh, Vec3 { x: nan_v, y: 0.0, z: 0.0 })))
+            } close free_world(take w)
+        }
+    }
+}

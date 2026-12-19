@@ -1,0 +1,659 @@
+module Scene
+
+import Geometry
+import Ecs
+import Replay
+import std.Crypto
+import std.Fmt
+import std.Json
+
+pub const SCENE_SCHEMA_VERSION: Int = 1
+pub const MAX_SCENE_BYTES: Int = 1048576
+pub const MAX_SCENE_DEPTH: Int = 32
+pub const MAX_SCENE_ENTITIES: Int = 4096
+pub const MAX_SCENE_LIGHTS: Int = 64
+pub const PROJ_PERSPECTIVE: Int = 0
+pub const PROJ_ORTHOGRAPHIC: Int = 1
+pub const RELOAD_RESET_TICK0: Int = 0
+pub const RELOAD_SEGMENT_SNAPSHOT: Int = 1
+
+derive(Eq)
+pub enum SceneErrorKind {
+    Syntax,
+    DuplicateKey,
+    Semantic,
+    DepthLimit,
+    Io,
+    Oom
+}
+
+pub struct SceneDiagnostic {
+    kind: SceneErrorKind,
+    pointer: Bytes,
+    message: Bytes
+}
+
+derive(Eq)
+pub value struct SceneCamera {
+    projection: Int,
+    pos: Vec3,
+    look_at: Vec3,
+    up: Vec3,
+    fov_y_deg: Float64,
+    ortho_height: Float64,
+    near: Float64,
+    far: Float64
+}
+
+derive(Eq)
+pub value struct SceneLight {
+    kind: Int,
+    dir: Vec3,
+    color: Color,
+    intensity: Float64
+}
+
+pub struct SceneEntityDef {
+    key: Bytes,
+    model_id: Int,
+    tag: Int,
+    transform: Transform,
+    velocity: Vec3
+}
+
+pub linear struct SceneData {
+    schema_version: Int,
+    name: Bytes,
+    gravity: Float64,
+    rng_seed: Int,
+    camera: SceneCamera,
+    lights: List(SceneLight),
+    entities: List(SceneEntityDef),
+    raw_json: Bytes,
+    scene_sha256: Bytes
+}
+
+pub linear struct SceneReloader {
+    active: SceneData,
+    has_staged: Bool,
+    staged: SceneData,
+    reload_mode: Int,
+    segment_index: Int
+}
+
+fn diag(kind: SceneErrorKind, pointer: read Bytes, message: read Bytes) -> SceneDiagnostic {
+    let p = unwrap_or(bytes_clone(read pointer), "")
+    let m = unwrap_or(bytes_clone(read message), "")
+    return SceneDiagnostic { kind: kind, pointer: p, message: m }
+}
+
+fn default_camera() -> SceneCamera {
+    return SceneCamera { projection: PROJ_PERSPECTIVE, pos: Geometry.vec3(0.0, 5.0, 10.0), look_at: Geometry.vec3(0.0, 1.0, 0.0), up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 55.0, ortho_height: 10.0, near: 0.1, far: 200.0 }
+}
+
+pub fn empty_scene() -> Result(SceneData, SceneDiagnostic) {
+    match list_new(SceneLight, 4) {
+        err(_) => {
+            return err(diag(SceneErrorKind.Oom, "", "out of memory"))
+        }
+        ok(lights) => {
+            match list_new(SceneEntityDef, 8) {
+                err(_) => {
+                    list_free(take lights)
+                    return err(diag(SceneErrorKind.Oom, "", "out of memory"))
+                }
+                ok(entities) => {
+                    return ok(SceneData { schema_version: SCENE_SCHEMA_VERSION, name: "empty", gravity: -24.0, rng_seed: 1, camera: default_camera(), lights: lights, entities: entities, raw_json: "{}", scene_sha256: "" })
+                }
+            }
+        }
+    }
+}
+
+pub fn free_scene(s: take SceneData) -> Unit {
+    let SceneData { schema_version: _, name: _, gravity: _, rng_seed: _, camera: _, lights: ls, entities: es, raw_json: _, scene_sha256: _ } = s
+    list_free(take es)
+    list_free(take ls)
+}
+
+pub fn scene_name(s: read SceneData) -> Result(Bytes, SceneDiagnostic) {
+    return map_err(bytes_clone(read s.name), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+}
+
+pub fn scene_sha256(s: read SceneData) -> Result(Bytes, SceneDiagnostic) {
+    return map_err(bytes_clone(read s.scene_sha256), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+}
+
+pub fn scene_gravity(s: read SceneData) -> Float64 {
+    return s.gravity
+}
+
+pub fn scene_rng_seed(s: read SceneData) -> Int {
+    return s.rng_seed
+}
+
+pub fn scene_entity_count(s: read SceneData) -> Int {
+    return list_len(read s.entities)
+}
+
+pub fn scene_light_count(s: read SceneData) -> Int {
+    return list_len(read s.lights)
+}
+
+fn ptr_append_seg(base: read Bytes, seg: read Bytes) -> Result(Bytes, SceneDiagnostic) {
+    with var b = try map_err(buf_new(bytes_len(read base) +% bytes_len(read seg) +% 4), |_| => diag(SceneErrorKind.Oom, "", "out of memory")) {
+        try map_err(buf_append_bytes(inout b, read base), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_push_byte(inout b, 47), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_append_bytes(inout b, read seg), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        return map_err(bytes_from_slice(sl), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    } close buf_free(take b)
+}
+
+fn ptr_append_idx(base: read Bytes, idx: Int) -> Result(Bytes, SceneDiagnostic) {
+    with var b = try map_err(buf_new(bytes_len(read base) +% 16), |_| => diag(SceneErrorKind.Oom, "", "out of memory")) {
+        try map_err(buf_append_bytes(inout b, read base), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_push_byte(inout b, 47), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_append_int(inout b, idx), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        return map_err(bytes_from_slice(sl), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    } close buf_free(take b)
+}
+
+fn req_obj_field(doc: read JsonDoc, obj_idx: Int, key: read Bytes, parent_ptr: read Bytes) -> Result(Int, SceneDiagnostic) {
+    let fp = try ptr_append_seg(read parent_ptr, read key)
+    return map_err(Json.obj_get(read doc, obj_idx, read key), |e| {
+        if Eq.eq(read e, read JsonError.Oom) {
+            return diag(SceneErrorKind.Oom, read fp, "out of memory")
+        }
+        return diag(SceneErrorKind.Semantic, read fp, "missing required field")
+    })
+}
+
+fn parse_finite_num(doc: read JsonDoc, idx: Int, ptr: read Bytes) -> Result(Float64, SceneDiagnostic) {
+    let node = try map_err(Json.get_node(read doc, idx), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid node"))
+    let raw = try map_err(Json.as_float(node), |_| => diag(SceneErrorKind.Semantic, read ptr, "expected finite number"))
+    return map_err(Geometry.check_finite(raw), |_| => diag(SceneErrorKind.Semantic, read ptr, "non-finite number"))
+}
+
+fn parse_req_int(doc: read JsonDoc, obj_idx: Int, key: read Bytes, parent_ptr: read Bytes) -> Result(Int, SceneDiagnostic) {
+    let fp = try ptr_append_seg(read parent_ptr, read key)
+    let vi = try req_obj_field(read doc, obj_idx, read key, read parent_ptr)
+    let node = try map_err(Json.get_node(read doc, vi), |_| => diag(SceneErrorKind.Semantic, read fp, "invalid node"))
+    return map_err(Json.as_int(node), |_| => diag(SceneErrorKind.Semantic, read fp, "expected integer"))
+}
+
+fn parse_req_str(doc: read JsonDoc, obj_idx: Int, key: read Bytes, parent_ptr: read Bytes) -> Result(Bytes, SceneDiagnostic) {
+    let fp = try ptr_append_seg(read parent_ptr, read key)
+    let vi = try req_obj_field(read doc, obj_idx, read key, read parent_ptr)
+    let node = try map_err(Json.get_node(read doc, vi), |_| => diag(SceneErrorKind.Semantic, read fp, "invalid node"))
+    match node {
+        JsonVal.JStr(s) => {
+            return ok(s)
+        }
+        _ => {
+            return err(diag(SceneErrorKind.Semantic, read fp, "expected string"))
+        }
+    }
+}
+
+fn parse_vec3_node(doc: read JsonDoc, idx: Int, ptr: read Bytes) -> Result(Vec3, SceneDiagnostic) {
+    let cnt = try map_err(Json.arr_len(read doc, idx), |_| => diag(SceneErrorKind.Semantic, read ptr, "expected 3-element array"))
+    if cnt != 3 {
+        return err(diag(SceneErrorKind.Semantic, read ptr, "expected 3-element array"))
+    }
+    let i0 = try map_err(Json.arr_get(read doc, idx, 0), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let i1 = try map_err(Json.arr_get(read doc, idx, 1), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let i2 = try map_err(Json.arr_get(read doc, idx, 2), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let p0 = try ptr_append_idx(read ptr, 0)
+    let p1 = try ptr_append_idx(read ptr, 1)
+    let p2 = try ptr_append_idx(read ptr, 2)
+    let x = try parse_finite_num(read doc, i0, read p0)
+    let y = try parse_finite_num(read doc, i1, read p1)
+    let z = try parse_finite_num(read doc, i2, read p2)
+    return ok(Geometry.vec3(x, y, z))
+}
+
+fn parse_quat_node(doc: read JsonDoc, idx: Int, ptr: read Bytes) -> Result(Quat, SceneDiagnostic) {
+    let cnt = try map_err(Json.arr_len(read doc, idx), |_| => diag(SceneErrorKind.Semantic, read ptr, "expected 4-element quaternion"))
+    if cnt != 4 {
+        return err(diag(SceneErrorKind.Semantic, read ptr, "expected 4-element quaternion"))
+    }
+    let i0 = try map_err(Json.arr_get(read doc, idx, 0), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let i1 = try map_err(Json.arr_get(read doc, idx, 1), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let i2 = try map_err(Json.arr_get(read doc, idx, 2), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let i3 = try map_err(Json.arr_get(read doc, idx, 3), |_| => diag(SceneErrorKind.Semantic, read ptr, "invalid array"))
+    let p0 = try ptr_append_idx(read ptr, 0)
+    let p1 = try ptr_append_idx(read ptr, 1)
+    let p2 = try ptr_append_idx(read ptr, 2)
+    let p3 = try ptr_append_idx(read ptr, 3)
+    let x = try parse_finite_num(read doc, i0, read p0)
+    let y = try parse_finite_num(read doc, i1, read p1)
+    let z = try parse_finite_num(read doc, i2, read p2)
+    let w = try parse_finite_num(read doc, i3, read p3)
+    return ok(Geometry.quat_norm(Quat { x: x, y: y, z: z, w: w }))
+}
+
+fn parse_camera(doc: read JsonDoc, cam_idx: Int) -> Result(SceneCamera, SceneDiagnostic) {
+    let base = "/camera"
+    let proj_s = try parse_req_str(read doc, cam_idx, "projection", read base)
+    var proj = PROJ_PERSPECTIVE
+    if bytes_eq(read proj_s, "perspective") {
+        proj = PROJ_PERSPECTIVE
+    } else if bytes_eq(read proj_s, "orthographic") {
+        proj = PROJ_ORTHOGRAPHIC
+    } else {
+        return err(diag(SceneErrorKind.Semantic, "/camera/projection", "expected perspective or orthographic"))
+    }
+    let pos_i = try req_obj_field(read doc, cam_idx, "pos", read base)
+    let look_i = try req_obj_field(read doc, cam_idx, "look_at", read base)
+    let up_i = try req_obj_field(read doc, cam_idx, "up", read base)
+    let pos = try parse_vec3_node(read doc, pos_i, "/camera/pos")
+    let look = try parse_vec3_node(read doc, look_i, "/camera/look_at")
+    let up = try parse_vec3_node(read doc, up_i, "/camera/up")
+    let near_i = try req_obj_field(read doc, cam_idx, "near", read base)
+    let far_i = try req_obj_field(read doc, cam_idx, "far", read base)
+    let near_v = try parse_finite_num(read doc, near_i, "/camera/near")
+    let far_v = try parse_finite_num(read doc, far_i, "/camera/far")
+    if near_v <= 0.0 {
+        return err(diag(SceneErrorKind.Semantic, "/camera/near", "near must be > 0"))
+    }
+    if far_v <= near_v {
+        return err(diag(SceneErrorKind.Semantic, "/camera/far", "far must be > near"))
+    }
+    var fov = 55.0
+    var ortho_h = 10.0
+    if proj == PROJ_PERSPECTIVE {
+        let fov_i = try req_obj_field(read doc, cam_idx, "fov_y_deg", read base)
+        fov = try parse_finite_num(read doc, fov_i, "/camera/fov_y_deg")
+        if fov <= 0.0 or fov >= 180.0 {
+            return err(diag(SceneErrorKind.Semantic, "/camera/fov_y_deg", "fov_y_deg must be in (0, 180)"))
+        }
+    } else {
+        let oh_i = try req_obj_field(read doc, cam_idx, "ortho_height", read base)
+        ortho_h = try parse_finite_num(read doc, oh_i, "/camera/ortho_height")
+        if ortho_h <= 0.0 {
+            return err(diag(SceneErrorKind.Semantic, "/camera/ortho_height", "ortho_height must be > 0"))
+        }
+    }
+    return ok(SceneCamera { projection: proj, pos: pos, look_at: look, up: up, fov_y_deg: fov, ortho_height: ortho_h, near: near_v, far: far_v })
+}
+
+fn parse_lights(doc: read JsonDoc, arr_idx: Int, out: inout List(SceneLight)) -> Result(Unit, SceneDiagnostic) {
+    let cnt = try map_err(Json.arr_len(read doc, arr_idx), |_| => diag(SceneErrorKind.Semantic, "/lights", "expected array"))
+    if cnt < 0 or cnt > MAX_SCENE_LIGHTS {
+        return err(diag(SceneErrorKind.Semantic, "/lights", "light count out of bounds"))
+    }
+    for i in 0 .. cnt {
+        let lp = try ptr_append_idx("/lights", i)
+        let lobj = try map_err(Json.arr_get(read doc, arr_idx, i), |_| => diag(SceneErrorKind.Semantic, read lp, "invalid light"))
+        let kind_s = try parse_req_str(read doc, lobj, "kind", read lp)
+        var lkind = 0
+        if bytes_eq(read kind_s, "directional") {
+            lkind = 0
+        } else if bytes_eq(read kind_s, "hemisphere") {
+            lkind = 1
+        } else {
+            let kp = try ptr_append_seg(read lp, "kind")
+            return err(diag(SceneErrorKind.Semantic, read kp, "expected directional or hemisphere"))
+        }
+        let dir_i = try req_obj_field(read doc, lobj, "dir", read lp)
+        let dir_p = try ptr_append_seg(read lp, "dir")
+        let dir_v = try parse_vec3_node(read doc, dir_i, read dir_p)
+        let col_i = try req_obj_field(read doc, lobj, "color", read lp)
+        let col_p = try ptr_append_seg(read lp, "color")
+        let col_v = try parse_vec3_node(read doc, col_i, read col_p)
+        let int_i = try req_obj_field(read doc, lobj, "intensity", read lp)
+        let int_p = try ptr_append_seg(read lp, "intensity")
+        let intens = try parse_finite_num(read doc, int_i, read int_p)
+        if intens < 0.0 {
+            return err(diag(SceneErrorKind.Semantic, read int_p, "intensity must be >= 0"))
+        }
+        let light = SceneLight { kind: lkind, dir: Geometry.safe_norm3(dir_v, Geometry.vec3(0.0, -1.0, 0.0)), color: Geometry.color_rgb(col_v.x, col_v.y, col_v.z), intensity: intens }
+        _ = try map_err(list_push(inout out, light), |_| => diag(SceneErrorKind.Oom, read lp, "out of memory"))
+    }
+    return ok(())
+}
+
+fn parse_entities(doc: read JsonDoc, arr_idx: Int, out: inout List(SceneEntityDef)) -> Result(Unit, SceneDiagnostic) {
+    let cnt = try map_err(Json.arr_len(read doc, arr_idx), |_| => diag(SceneErrorKind.Semantic, "/entities", "expected array"))
+    if cnt < 0 or cnt > MAX_SCENE_ENTITIES {
+        return err(diag(SceneErrorKind.Semantic, "/entities", "entity count out of bounds"))
+    }
+    for i in 0 .. cnt {
+        let ep = try ptr_append_idx("/entities", i)
+        let eobj = try map_err(Json.arr_get(read doc, arr_idx, i), |_| => diag(SceneErrorKind.Semantic, read ep, "invalid entity"))
+        let key = try parse_req_str(read doc, eobj, "key", read ep)
+        if bytes_len(read key) == 0 {
+            let kp = try ptr_append_seg(read ep, "key")
+            return err(diag(SceneErrorKind.Semantic, read kp, "entity key must be non-empty"))
+        }
+        let existing = list_len(read out)
+        for j in 0 .. existing {
+            let prev = try map_err(list_get(read out, j), |_| => diag(SceneErrorKind.Oom, read ep, "out of memory"))
+            if bytes_eq(read prev.key, read key) {
+                let kp = try ptr_append_seg(read ep, "key")
+                return err(diag(SceneErrorKind.Semantic, read kp, "duplicate entity key"))
+            }
+        }
+        let mid = try parse_req_int(read doc, eobj, "model_id", read ep)
+        let tag = try parse_req_int(read doc, eobj, "tag", read ep)
+        let pos_i = try req_obj_field(read doc, eobj, "pos", read ep)
+        let pos_p = try ptr_append_seg(read ep, "pos")
+        let pos = try parse_vec3_node(read doc, pos_i, read pos_p)
+        var rot = Geometry.quat_identity()
+        match Json.obj_get(read doc, eobj, "rot") {
+            ok(rot_i) => {
+                let rot_p = try ptr_append_seg(read ep, "rot")
+                rot = try parse_quat_node(read doc, rot_i, read rot_p)
+            }
+            err(je) => {
+                if not Eq.eq(read je, read JsonError.NotFound) {
+                    return err(diag(SceneErrorKind.Oom, read ep, "out of memory"))
+                }
+            }
+        }
+        var scale = Geometry.vec3_one()
+        match Json.obj_get(read doc, eobj, "scale") {
+            ok(sc_i) => {
+                let sc_p = try ptr_append_seg(read ep, "scale")
+                scale = try parse_vec3_node(read doc, sc_i, read sc_p)
+                if scale.x <= 0.0 or scale.y <= 0.0 or scale.z <= 0.0 {
+                    return err(diag(SceneErrorKind.Semantic, read sc_p, "scale components must be > 0"))
+                }
+            }
+            err(je) => {
+                if not Eq.eq(read je, read JsonError.NotFound) {
+                    return err(diag(SceneErrorKind.Oom, read ep, "out of memory"))
+                }
+            }
+        }
+        var vel = Geometry.vec3_zero()
+        match Json.obj_get(read doc, eobj, "vel") {
+            ok(vel_i) => {
+                let vel_p = try ptr_append_seg(read ep, "vel")
+                vel = try parse_vec3_node(read doc, vel_i, read vel_p)
+            }
+            err(je) => {
+                if not Eq.eq(read je, read JsonError.NotFound) {
+                    return err(diag(SceneErrorKind.Oom, read ep, "out of memory"))
+                }
+            }
+        }
+        let def = SceneEntityDef { key: key, model_id: mid, tag: tag, transform: Transform { pos: pos, rot: rot, scale: scale }, velocity: vel }
+        _ = try map_err(list_push(inout out, def), |_| => diag(SceneErrorKind.Oom, read ep, "out of memory"))
+    }
+    return ok(())
+}
+
+pub fn parse_scene_json[r](raw: Slice(r)) -> Result(SceneData, SceneDiagnostic) {
+    if slice_len(raw) == 0 or slice_len(raw) > MAX_SCENE_BYTES {
+        return err(diag(SceneErrorKind.Syntax, "", "scene size out of bounds"))
+    }
+    with doc = try map_err(Json.parse(raw), |e| {
+        if Eq.eq(read e, read JsonError.Oom) {
+            return diag(SceneErrorKind.Oom, "", "out of memory")
+        }
+        if Eq.eq(read e, read JsonError.DepthLimit) {
+            return diag(SceneErrorKind.DepthLimit, "", "json nesting depth exceeded")
+        }
+        return diag(SceneErrorKind.Syntax, "", "malformed JSON syntax")
+    }) {
+        match Replay.validate_json_doc(read doc, MAX_SCENE_DEPTH) {
+            err(ce) => {
+                if ce.is_oom {
+                    return err(diag(SceneErrorKind.Oom, "", "out of memory"))
+                }
+                if ce.is_depth {
+                    return err(diag(SceneErrorKind.DepthLimit, read ce.pointer, "scene depth limit exceeded"))
+                }
+                return err(diag(SceneErrorKind.DuplicateKey, read ce.pointer, "duplicate JSON object key"))
+            }
+            ok(_) => {
+            }
+        }
+        let root = Json.root_idx(read doc)
+        let sv = try parse_req_int(read doc, root, "schema_version", "")
+        if sv != SCENE_SCHEMA_VERSION {
+            return err(diag(SceneErrorKind.Semantic, "/schema_version", "unsupported scene schema_version"))
+        }
+        let name = try parse_req_str(read doc, root, "name", "")
+        if bytes_len(read name) == 0 {
+            return err(diag(SceneErrorKind.Semantic, "/name", "scene name must be non-empty"))
+        }
+        let grav_i = try req_obj_field(read doc, root, "gravity", "")
+        let gravity = try parse_finite_num(read doc, grav_i, "/gravity")
+        let seed = try parse_req_int(read doc, root, "rng_seed", "")
+        let cam_i = try req_obj_field(read doc, root, "camera", "")
+        let camera = try parse_camera(read doc, cam_i)
+        let lights_i = try req_obj_field(read doc, root, "lights", "")
+        let ents_i = try req_obj_field(read doc, root, "entities", "")
+        let raw_copy = try map_err(bytes_from_slice(raw), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        let sha = try map_err(Crypto.sha256_hex(raw), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        var lights = try map_err(list_new(SceneLight, 4), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        match parse_lights(read doc, lights_i, inout lights) {
+            err(d) => {
+                list_free(take lights)
+                return err(d)
+            }
+            ok(_) => {
+            }
+        }
+        match list_new(SceneEntityDef, 8) {
+            err(_) => {
+                list_free(take lights)
+                return err(diag(SceneErrorKind.Oom, "", "out of memory"))
+            }
+            ok(e0) => {
+                var entities = e0
+                match parse_entities(read doc, ents_i, inout entities) {
+                    err(d) => {
+                        list_free(take entities)
+                        list_free(take lights)
+                        return err(d)
+                    }
+                    ok(_) => {
+                        return ok(SceneData { schema_version: sv, name: name, gravity: gravity, rng_seed: seed, camera: camera, lights: lights, entities: entities, raw_json: raw_copy, scene_sha256: sha })
+                    }
+                }
+            }
+        }
+    } close Json.free_doc(take doc)
+}
+
+pub fn apply_scene_to_world(scene: read SceneData, w: inout World) -> Result(Unit, SceneDiagnostic) {
+    with var tmp = try map_err(Ecs.new_world(), |_| => diag(SceneErrorKind.Oom, "", "out of memory")) {
+        Ecs.reset_world(inout tmp, scene.rng_seed)
+        let n = list_len(read scene.entities)
+        for i in 0 .. n {
+            let def = try map_err(list_get(read scene.entities, i), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+            _ = try map_err(Ecs.spawn_entity(inout tmp, read def.key, def.transform, def.velocity, def.model_id, def.tag), |e| {
+                if Eq.eq(read e, read EcsError.Oom) {
+                    return diag(SceneErrorKind.Oom, "/entities", "out of memory")
+                }
+                return diag(SceneErrorKind.Semantic, "/entities", "failed to spawn entity")
+            })
+        }
+        try map_err(Ecs.copy_world_from(inout w, read tmp), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        return ok(())
+    } close Ecs.free_world(take tmp)
+}
+
+fn copy_scene_into(dst: inout SceneData, src: read SceneData) -> Result(Unit, SceneDiagnostic) {
+    let name_c = try map_err(bytes_clone(read src.name), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    let raw_c = try map_err(bytes_clone(read src.raw_json), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    let sha_c = try map_err(bytes_clone(read src.scene_sha256), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    list_clear(inout dst.lights)
+    list_clear(inout dst.entities)
+    let lc = list_len(read src.lights)
+    for i in 0 .. lc {
+        let li = try map_err(list_get(read src.lights, i), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        _ = try map_err(list_push(inout dst.lights, li), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    }
+    let ec = list_len(read src.entities)
+    for i in 0 .. ec {
+        let ent = try map_err(list_get(read src.entities, i), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        let kcopy = try map_err(bytes_clone(read ent.key), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        _ = try map_err(list_push(inout dst.entities, SceneEntityDef { key: kcopy, model_id: ent.model_id, tag: ent.tag, transform: ent.transform, velocity: ent.velocity }), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    }
+    dst.schema_version = src.schema_version
+    dst.name = name_c
+    dst.gravity = src.gravity
+    dst.rng_seed = src.rng_seed
+    dst.camera = src.camera
+    dst.raw_json = raw_c
+    dst.scene_sha256 = sha_c
+    return ok(())
+}
+
+pub fn new_reloader(initial: take SceneData, reload_mode: Int) -> Result(SceneReloader, SceneDiagnostic) {
+    match empty_scene() {
+        err(d) => {
+            free_scene(take initial)
+            return err(d)
+        }
+        ok(st) => {
+            return ok(SceneReloader { active: initial, has_staged: false, staged: st, reload_mode: reload_mode, segment_index: 0 })
+        }
+    }
+}
+
+pub fn free_reloader(r: take SceneReloader) -> Unit {
+    let SceneReloader { active: a, has_staged: _, staged: s, reload_mode: _, segment_index: _ } = r
+    free_scene(take s)
+    free_scene(take a)
+}
+
+pub fn reloader_active_name(r: read SceneReloader) -> Result(Bytes, SceneDiagnostic) {
+    return scene_name(read r.active)
+}
+
+pub fn reloader_active_sha256(r: read SceneReloader) -> Result(Bytes, SceneDiagnostic) {
+    return scene_sha256(read r.active)
+}
+
+pub fn reloader_has_staged(r: read SceneReloader) -> Bool {
+    return r.has_staged
+}
+
+pub fn stage_reload_bytes[r](reloader: inout SceneReloader, raw: Slice(r)) -> Result(Unit, SceneDiagnostic) {
+    with cand = try parse_scene_json(raw) {
+        try copy_scene_into(inout reloader.staged, read cand)
+        reloader.has_staged = true
+        return ok(())
+    } close free_scene(take cand)
+}
+
+pub fn commit_staged_reset(reloader: inout SceneReloader, w: inout World) -> Result(Bool, SceneDiagnostic) {
+    if not reloader.has_staged {
+        return ok(false)
+    }
+    try apply_scene_to_world(read reloader.staged, inout w)
+    try copy_scene_into(inout reloader.active, read reloader.staged)
+    reloader.has_staged = false
+    reloader.segment_index = reloader.segment_index +% 1
+    return ok(true)
+}
+
+fn format_seg_path(dir: read Bytes, idx: Int, suffix: Slice(static)) -> Result(Bytes, SceneDiagnostic) {
+    with var b = try map_err(buf_new(bytes_len(read dir) +% 32), |_| => diag(SceneErrorKind.Oom, "", "out of memory")) {
+        try map_err(buf_append_bytes(inout b, read dir), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_append_slice(inout b, str_slice("/seg_")), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_append_int(inout b, idx), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        try map_err(buf_append_slice(inout b, suffix), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        return map_err(bytes_from_slice(sl), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+    } close buf_free(take b)
+}
+
+pub fn commit_staged_segment(reloader: inout SceneReloader, w: inout World, snap_json: read Bytes, seg_dir: read Bytes) -> Result(Bool, SceneDiagnostic) with Files {
+    if not reloader.has_staged {
+        return ok(false)
+    }
+    let next_seg = reloader.segment_index +% 1
+    let snap_path = try format_seg_path(read seg_dir, next_seg, str_slice(".snap.json"))
+    let scene_path = try format_seg_path(read seg_dir, next_seg, str_slice(".scene.json"))
+    _ = try map_err(file_write(read snap_path, read snap_json), |_| => diag(SceneErrorKind.Io, "", "failed writing segment snapshot"))
+    try map_err(file_sync(read snap_path), |_| => diag(SceneErrorKind.Io, "", "failed syncing segment snapshot"))
+    _ = try map_err(file_write(read scene_path, read reloader.staged.raw_json), |_| => diag(SceneErrorKind.Io, "", "failed writing segment scene"))
+    try map_err(file_sync(read scene_path), |_| => diag(SceneErrorKind.Io, "", "failed syncing segment scene"))
+    try apply_scene_to_world(read reloader.staged, inout w)
+    try copy_scene_into(inout reloader.active, read reloader.staged)
+    reloader.has_staged = false
+    reloader.segment_index = next_seg
+    return ok(true)
+}
+
+pub fn load_scene_file(path: read Bytes) -> Result(SceneData, SceneDiagnostic) with Files {
+    with buf = try map_err(file_read_buf(read path, MAX_SCENE_BYTES), |c| {
+        if c == 2 {
+            return diag(SceneErrorKind.Oom, "", "out of memory")
+        }
+        return diag(SceneErrorKind.Io, "", "failed reading scene file")
+    }) {
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => diag(SceneErrorKind.Oom, "", "out of memory"))
+        return parse_scene_json(sl)
+    } close buf_free(take buf)
+}
+
+test "scene parses valid JSON rejects duplicate keys malformed syntax and preserves active state on failed hot-reload" {
+    let valid_a = str_slice("{\"schema_version\":1,\"name\":\"island_a\",\"gravity\":-24.0,\"rng_seed\":7,\"camera\":{\"projection\":\"perspective\",\"pos\":[0.0,4.0,8.0],\"look_at\":[0.0,0.0,0.0],\"up\":[0.0,1.0,0.0],\"fov_y_deg\":55.0,\"near\":0.1,\"far\":200.0},\"lights\":[{\"kind\":\"directional\",\"dir\":[-0.5,-1.0,-0.2],\"color\":[1.0,1.0,1.0],\"intensity\":1.0}],\"entities\":[{\"key\":\"player\",\"model_id\":1,\"tag\":1,\"pos\":[-0.0,1.0,0.0]}]}")
+    let valid_b = str_slice("{\"schema_version\":1,\"name\":\"island_b\",\"gravity\":-20.0,\"rng_seed\":9,\"camera\":{\"projection\":\"perspective\",\"pos\":[0.0,4.0,8.0],\"look_at\":[0.0,0.0,0.0],\"up\":[0.0,1.0,0.0],\"fov_y_deg\":55.0,\"near\":0.1,\"far\":200.0},\"lights\":[],\"entities\":[{\"key\":\"player\",\"model_id\":1,\"tag\":1,\"pos\":[2.0,1.0,0.0]}]}")
+    let dup_key = str_slice("{\"schema_version\":1,\"name\":\"bad\",\"name\":\"dup\",\"gravity\":-24.0,\"rng_seed\":1,\"camera\":{\"projection\":\"perspective\",\"pos\":[0.0,4.0,8.0],\"look_at\":[0.0,0.0,0.0],\"up\":[0.0,1.0,0.0],\"fov_y_deg\":55.0,\"near\":0.1,\"far\":200.0},\"lights\":[],\"entities\":[]}")
+    let bad_syntax = str_slice("{\"schema_version\":1,")
+    let bad_scale = str_slice("{\"schema_version\":1,\"name\":\"bad_s\",\"gravity\":-24.0,\"rng_seed\":1,\"camera\":{\"projection\":\"perspective\",\"pos\":[0.0,4.0,8.0],\"look_at\":[0.0,0.0,0.0],\"up\":[0.0,1.0,0.0],\"fov_y_deg\":55.0,\"near\":0.1,\"far\":200.0},\"lights\":[],\"entities\":[{\"key\":\"p\",\"model_id\":1,\"tag\":1,\"pos\":[0.0,0.0,0.0],\"scale\":[1.0,0.0,1.0]}]}")
+    match parse_scene_json(dup_key) {
+        ok(s) => {
+            free_scene(take s)
+            expect(false)
+        }
+        err(d) => {
+            expect(Eq.eq(read d.kind, read SceneErrorKind.DuplicateKey))
+            expect(bytes_eq(read d.pointer, "/name"))
+        }
+    }
+    match parse_scene_json(bad_syntax) {
+        ok(s) => {
+            free_scene(take s)
+            expect(false)
+        }
+        err(d) => {
+            expect(Eq.eq(read d.kind, read SceneErrorKind.Syntax))
+            expect(bytes_eq(read d.pointer, ""))
+        }
+    }
+    match parse_scene_json(bad_scale) {
+        ok(s) => {
+            free_scene(take s)
+            expect(false)
+        }
+        err(d) => {
+            expect(Eq.eq(read d.kind, read SceneErrorKind.Semantic))
+            expect(bytes_eq(read d.pointer, "/entities/0/scale"))
+        }
+    }
+    let sc_a = try map_err(parse_scene_json(valid_a), |_| => 1)
+    with var rel = try map_err(new_reloader(take sc_a, RELOAD_SEGMENT_SNAPSHOT), |_| => 6) {
+        with var w = try map_err(Ecs.new_world(), |_| => 2) {
+            try map_err(apply_scene_to_world(read rel.active, inout w), |_| => 3)
+            expect_eq(Ecs.entity_count(read w), 1)
+            let pid = try map_err(Ecs.find_by_key(read w, "player"), |_| => 4)
+            let ptr = try map_err(Ecs.get_transform(read w, pid), |_| => 5)
+            expect_eq(float_to_bits(ptr.pos.x), 0)
+            expect(not is_ok(stage_reload_bytes(inout rel, dup_key)))
+            expect(not reloader_has_staged(read rel))
+            let aname = try map_err(reloader_active_name(read rel), |_| => 7)
+            expect(bytes_eq(read aname, "island_a"))
+            try map_err(stage_reload_bytes(inout rel, valid_b), |_| => 8)
+            expect(reloader_has_staged(read rel))
+            handle Files with MockFiles {
+                let committed = try map_err(commit_staged_segment(inout rel, inout w, "{\"tick\":0}", ".mist/segments"), |_| => 9)
+                expect(committed)
+                expect(file_exists(".mist/segments/seg_1.snap.json"))
+                expect(file_exists(".mist/segments/seg_1.scene.json"))
+            }
+            let bname = try map_err(reloader_active_name(read rel), |_| => 10)
+            expect(bytes_eq(read bname, "island_b"))
+        } close Ecs.free_world(take w)
+    } close free_reloader(take rel)
+}

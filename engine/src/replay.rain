@@ -1,0 +1,1945 @@
+module Replay
+
+import Geometry
+import Ecs
+import std.Crypto
+import std.Fmt
+import std.Json
+import std.Str
+
+pub const REPLAY_SCHEMA_VERSION: Int = 1
+pub const SNAPSHOT_SCHEMA_VERSION: Int = 1
+pub const MAX_REPLAY_TICKS: Int = 36000
+pub const MAX_SNAPSHOT_RECORDS: Int = 131072
+pub const MAX_JSON_DEPTH: Int = 32
+pub const VISITOR_DIGEST: Int = 0
+pub const VISITOR_CAPTURE: Int = 1
+
+derive(Eq)
+pub enum ReplayError {
+    Oom,
+    Io,
+    InvalidSyntax,
+    DuplicateKey,
+    DepthLimit,
+    InvalidSchema,
+    IncompatibleSchema,
+    SnapshotMismatch,
+    NonFiniteState,
+    InvalidTape
+}
+
+pub struct JsonCheckErr {
+    is_depth: Bool,
+    is_oom: Bool,
+    pointer: Bytes,
+    key: Bytes
+}
+
+derive(Eq)
+pub value struct TickInput {
+    move_x_q: Int,
+    move_z_q: Int,
+    buttons: Int,
+    seq: Int
+}
+
+derive(Eq)
+pub value struct InputRun {
+    count: Int,
+    move_x_q: Int,
+    move_z_q: Int,
+    buttons: Int
+}
+
+derive(Eq)
+pub enum StateVal {
+    VInt(Int),
+    VF64(Float64),
+    VBool(Bool),
+    VBytes(Bytes)
+}
+
+pub struct StateRecord {
+    owner: Bytes,
+    component: Bytes,
+    field: Bytes,
+    val: StateVal
+}
+
+pub linear struct StateVisitor {
+    mode: Int,
+    hash64: Int,
+    non_finite: Bool,
+    oom: Bool,
+    records: List(StateRecord)
+}
+
+pub linear struct StateReader {
+    state_schema_version: Int,
+    tick: Int,
+    cursor: Int,
+    records: List(StateRecord)
+}
+
+pub struct KeyframeSpan {
+    tick: Int,
+    tick_digest_64: Bytes,
+    checkpoint_sha256: Bytes,
+    rec_start: Int,
+    rec_count: Int
+}
+
+pub linear struct ReplayTape {
+    schema_version: Int,
+    state_schema_version: Int,
+    name: Bytes,
+    scene_path: Bytes,
+    tick_count: Int,
+    keyframe_interval: Int,
+    inputs: List(InputRun),
+    tick_digests_64: List(Bytes),
+    final_sha256: Bytes,
+    keyframes: List(KeyframeSpan),
+    keyframe_records: List(StateRecord)
+}
+
+pub struct DiffResult {
+    matched: Bool,
+    mode: Bytes,
+    first_diverging_tick: Int,
+    sample_tick: Int,
+    owner: Bytes,
+    component: Bytes,
+    field: Bytes,
+    expected: Bytes,
+    actual: Bytes
+}
+
+pub fn tick_input_zero(seq: Int) -> TickInput {
+    return TickInput { move_x_q: 0, move_z_q: 0, buttons: 0, seq: seq }
+}
+
+pub fn ushr64(x: Int, k: Int) -> Int {
+    if k <= 0 {
+        return x
+    }
+    if k >= 64 {
+        return 0
+    }
+    let mask = (1 << (64 -% k)) -% 1
+    return (x >> k) & mask
+}
+
+pub fn fnv1a64_init() -> Int {
+    return 0x4bf29ce484222325 | (1 << 63)
+}
+
+pub fn fnv1a64_byte(h: Int, b: Int) -> Int {
+    return (h ^ (b & 255)) *% 1099511628211
+}
+
+pub fn fnv1a64_slice[r](h0: Int, s: Slice(r)) -> Int {
+    var h = h0
+    let n = slice_len(s)
+    var i = 0
+    while i < n {
+        h = fnv1a64_byte(h, s[i])
+        i = i +% 1
+    }
+    return h
+}
+
+pub fn fnv1a64_i64(h0: Int, v: Int) -> Int {
+    var h = h0
+    h = fnv1a64_byte(h, v & 255)
+    h = fnv1a64_byte(h, ushr64(v, 8) & 255)
+    h = fnv1a64_byte(h, ushr64(v, 16) & 255)
+    h = fnv1a64_byte(h, ushr64(v, 24) & 255)
+    h = fnv1a64_byte(h, ushr64(v, 32) & 255)
+    h = fnv1a64_byte(h, ushr64(v, 40) & 255)
+    h = fnv1a64_byte(h, ushr64(v, 48) & 255)
+    h = fnv1a64_byte(h, ushr64(v, 56) & 255)
+    return h
+}
+
+pub fn splitmix64_finalize(x0: Int) -> Int {
+    let c1 = 0x3f58476d1ce4e5b9 | (1 << 63)
+    let c2 = 0x14d049bb133111eb | (1 << 63)
+    var x = x0
+    x = (x ^ ushr64(x, 30)) *% c1
+    x = (x ^ ushr64(x, 27)) *% c2
+    return x ^ ushr64(x, 31)
+}
+
+fn hex_nibble_ascii(n: Int) -> Int {
+    let d = n & 15
+    if d < 10 {
+        return 48 +% d
+    }
+    return 87 +% d
+}
+
+pub fn hex_u64_sso(x: Int) -> Bytes {
+    var out: Bytes = ""
+    var shift = 60
+    while shift >= 0 {
+        let nib = ushr64(x, shift) & 15
+        _ = bytes_push_byte(inout out, hex_nibble_ascii(nib))
+        shift = shift -% 4
+    }
+    return out
+}
+
+pub fn digest64_slice_hex[r](s: Slice(r)) -> Bytes {
+    let raw = fnv1a64_slice(fnv1a64_init(), s)
+    return hex_u64_sso(splitmix64_finalize(raw))
+}
+
+pub fn checkpoint_sha256_hex[r](payload: Slice(r)) -> Result(Bytes, ReplayError) {
+    return map_err(Crypto.sha256_hex(payload), |_| => ReplayError.Oom)
+}
+
+fn fnv1a64_dec5(h0: Int, idx: Int) -> Int {
+    var v = idx
+    if v < 0 {
+        v = 0
+    }
+    if v > 99999 {
+        v = 99999
+    }
+    let d4 = unwrap_or(div_checked(v, 10000), 0)
+    let r4 = v -% (d4 *% 10000)
+    let d3 = unwrap_or(div_checked(r4, 1000), 0)
+    let r3 = r4 -% (d3 *% 1000)
+    let d2 = unwrap_or(div_checked(r3, 100), 0)
+    let r2 = r3 -% (d2 *% 100)
+    let d1 = unwrap_or(div_checked(r2, 10), 0)
+    let d0 = r2 -% (d1 *% 10)
+    var h = fnv1a64_byte(h0, 48 +% d4)
+    h = fnv1a64_byte(h, 48 +% d3)
+    h = fnv1a64_byte(h, 48 +% d2)
+    h = fnv1a64_byte(h, 48 +% d1)
+    return fnv1a64_byte(h, 48 +% d0)
+}
+
+pub fn format_indexed_owner[r](prefix: Slice(r), idx: Int) -> Result(Bytes, ReplayError) {
+    var v = idx
+    if v < 0 {
+        v = 0
+    }
+    if v > 99999 {
+        v = 99999
+    }
+    let d4 = unwrap_or(div_checked(v, 10000), 0)
+    let r4 = v -% (d4 *% 10000)
+    let d3 = unwrap_or(div_checked(r4, 1000), 0)
+    let r3 = r4 -% (d3 *% 1000)
+    let d2 = unwrap_or(div_checked(r3, 100), 0)
+    let r2 = r3 -% (d2 *% 100)
+    let d1 = unwrap_or(div_checked(r2, 10), 0)
+    let d0 = r2 -% (d1 *% 10)
+    with var b = try map_err(buf_new(24), |_| => ReplayError.Oom) {
+        try map_err(buf_append_slice(inout b, prefix), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 58), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 48 +% d4), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 48 +% d3), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 48 +% d2), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 48 +% d1), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 48 +% d0), |_| => ReplayError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ReplayError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ReplayError.Oom)
+    } close buf_free(take b)
+}
+
+fn hash_val_only(h0: Int, val: read StateVal) -> Int {
+    match read val {
+        StateVal.VInt(iv) => {
+            return fnv1a64_byte(fnv1a64_i64(h0, iv), 30)
+        }
+        StateVal.VF64(fv) => {
+            let bits = float_to_bits(Geometry.canon_f64(fv))
+            return fnv1a64_byte(fnv1a64_i64(h0, bits), 30)
+        }
+        StateVal.VBool(bv) => {
+            var b = 0
+            if bv {
+                b = 1
+            }
+            return fnv1a64_byte(fnv1a64_byte(h0, b), 30)
+        }
+        StateVal.VBytes(bs) => {
+            let n = bytes_len(read bs)
+            var h = fnv1a64_i64(h0, n)
+            match bytes_slice(read bs, 0, n) {
+                ok(sl) => {
+                    h = fnv1a64_slice(h, sl)
+                }
+                err(_) => {
+                }
+            }
+            return fnv1a64_byte(h, 30)
+        }
+    }
+}
+
+fn val_tag(val: read StateVal) -> Int {
+    match read val {
+        StateVal.VInt(_) => {
+            return 1
+        }
+        StateVal.VF64(_) => {
+            return 2
+        }
+        StateVal.VBool(_) => {
+            return 3
+        }
+        StateVal.VBytes(_) => {
+            return 4
+        }
+    }
+}
+
+fn hash_record_header[r1, r2, r3](h0: Int, tag: Int, owner: Slice(r1), comp: Slice(r2), field: Slice(r3)) -> Int {
+    var h = fnv1a64_byte(h0, tag)
+    h = fnv1a64_slice(h, owner)
+    h = fnv1a64_byte(h, 31)
+    h = fnv1a64_slice(h, comp)
+    h = fnv1a64_byte(h, 31)
+    h = fnv1a64_slice(h, field)
+    return fnv1a64_byte(h, 31)
+}
+
+fn hash_indexed_header[r1, r2, r3](h0: Int, tag: Int, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3)) -> Int {
+    var h = fnv1a64_byte(h0, tag)
+    h = fnv1a64_slice(h, prefix)
+    h = fnv1a64_byte(h, 58)
+    h = fnv1a64_dec5(h, idx)
+    h = fnv1a64_byte(h, 31)
+    h = fnv1a64_slice(h, comp)
+    h = fnv1a64_byte(h, 31)
+    h = fnv1a64_slice(h, field)
+    return fnv1a64_byte(h, 31)
+}
+
+pub fn new_visitor() -> Result(StateVisitor, ReplayError) {
+    let recs = try map_err(list_new(StateRecord, 64), |_| => ReplayError.Oom)
+    return ok(StateVisitor { mode: VISITOR_DIGEST, hash64: fnv1a64_init(), non_finite: false, oom: false, records: recs })
+}
+
+pub fn free_visitor(v: take StateVisitor) -> Unit {
+    let StateVisitor { mode: _, hash64: _, non_finite: _, oom: _, records: recs } = v
+    list_free(take recs)
+}
+
+pub fn visitor_reset_digest(v: inout StateVisitor) -> Unit {
+    v.mode = VISITOR_DIGEST
+    v.hash64 = fnv1a64_init()
+    v.non_finite = false
+    v.oom = false
+}
+
+pub fn visitor_reset_capture(v: inout StateVisitor) -> Unit {
+    v.mode = VISITOR_CAPTURE
+    v.hash64 = fnv1a64_init()
+    v.non_finite = false
+    v.oom = false
+    list_clear(inout v.records)
+}
+
+pub fn visitor_has_error(v: read StateVisitor) -> Bool {
+    return v.non_finite or v.oom
+}
+
+pub fn visitor_error(v: read StateVisitor) -> Result(Unit, ReplayError) {
+    if v.non_finite {
+        return err(ReplayError.NonFiniteState)
+    }
+    if v.oom {
+        return err(ReplayError.Oom)
+    }
+    return ok(())
+}
+
+pub fn visitor_finish_hex(v: read StateVisitor) -> Bytes {
+    return hex_u64_sso(splitmix64_finalize(v.hash64))
+}
+
+pub fn visitor_record_count(v: read StateVisitor) -> Int {
+    return list_len(read v.records)
+}
+
+fn visitor_capture_push[r1, r2, r3](v: inout StateVisitor, owner: Slice(r1), comp: Slice(r2), field: Slice(r3), val: StateVal) -> Unit {
+    if v.oom or list_len(read v.records) >= MAX_SNAPSHOT_RECORDS {
+        v.oom = true
+        return ()
+    }
+    match bytes_from_slice(owner) {
+        err(_) => {
+            v.oom = true
+        }
+        ok(ob) => {
+            match bytes_from_slice(comp) {
+                err(_) => {
+                    v.oom = true
+                }
+                ok(cb) => {
+                    match bytes_from_slice(field) {
+                        err(_) => {
+                            v.oom = true
+                        }
+                        ok(fb) => {
+                            match list_push(inout v.records, StateRecord { owner: ob, component: cb, field: fb, val: val }) {
+                                err(_) => {
+                                    v.oom = true
+                                }
+                                ok(_) => {
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn visitor_capture_push_indexed[r1, r2, r3](v: inout StateVisitor, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3), val: StateVal) -> Unit {
+    if v.oom or list_len(read v.records) >= MAX_SNAPSHOT_RECORDS {
+        v.oom = true
+        return ()
+    }
+    match format_indexed_owner(prefix, idx) {
+        err(_) => {
+            v.oom = true
+        }
+        ok(ob) => {
+            match bytes_from_slice(comp) {
+                err(_) => {
+                    v.oom = true
+                }
+                ok(cb) => {
+                    match bytes_from_slice(field) {
+                        err(_) => {
+                            v.oom = true
+                        }
+                        ok(fb) => {
+                            match list_push(inout v.records, StateRecord { owner: ob, component: cb, field: fb, val: val }) {
+                                err(_) => {
+                                    v.oom = true
+                                }
+                                ok(_) => {
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn visit_int[r1, r2, r3](v: inout StateVisitor, owner: Slice(r1), comp: Slice(r2), field: Slice(r3), val: Int) -> Unit {
+    let h = hash_record_header(v.hash64, 1, owner, comp, field)
+    v.hash64 = fnv1a64_byte(fnv1a64_i64(h, val), 30)
+    if v.mode == VISITOR_CAPTURE {
+        visitor_capture_push(inout v, owner, comp, field, StateVal.VInt(val))
+    }
+}
+
+pub fn visit_f64[r1, r2, r3](v: inout StateVisitor, owner: Slice(r1), comp: Slice(r2), field: Slice(r3), val: Float64) -> Unit {
+    if not float_is_finite(val) {
+        v.non_finite = true
+        return ()
+    }
+    let c = Geometry.canon_f64(val)
+    let h = hash_record_header(v.hash64, 2, owner, comp, field)
+    v.hash64 = fnv1a64_byte(fnv1a64_i64(h, float_to_bits(c)), 30)
+    if v.mode == VISITOR_CAPTURE {
+        visitor_capture_push(inout v, owner, comp, field, StateVal.VF64(c))
+    }
+}
+
+pub fn visit_bool[r1, r2, r3](v: inout StateVisitor, owner: Slice(r1), comp: Slice(r2), field: Slice(r3), val: Bool) -> Unit {
+    let h = hash_record_header(v.hash64, 3, owner, comp, field)
+    var b = 0
+    if val {
+        b = 1
+    }
+    v.hash64 = fnv1a64_byte(fnv1a64_byte(h, b), 30)
+    if v.mode == VISITOR_CAPTURE {
+        visitor_capture_push(inout v, owner, comp, field, StateVal.VBool(val))
+    }
+}
+
+pub fn visit_bytes[r1, r2, r3, r4](v: inout StateVisitor, owner: Slice(r1), comp: Slice(r2), field: Slice(r3), val: Slice(r4)) -> Unit {
+    let h0 = hash_record_header(v.hash64, 4, owner, comp, field)
+    let h1 = fnv1a64_i64(h0, slice_len(val))
+    v.hash64 = fnv1a64_byte(fnv1a64_slice(h1, val), 30)
+    if v.mode == VISITOR_CAPTURE {
+        match bytes_from_slice(val) {
+            err(_) => {
+                v.oom = true
+            }
+            ok(vb) => {
+                visitor_capture_push(inout v, owner, comp, field, StateVal.VBytes(vb))
+            }
+        }
+    }
+}
+
+pub fn visit_indexed_int[r1, r2, r3](v: inout StateVisitor, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3), val: Int) -> Unit {
+    let h = hash_indexed_header(v.hash64, 1, prefix, idx, comp, field)
+    v.hash64 = fnv1a64_byte(fnv1a64_i64(h, val), 30)
+    if v.mode == VISITOR_CAPTURE {
+        visitor_capture_push_indexed(inout v, prefix, idx, comp, field, StateVal.VInt(val))
+    }
+}
+
+pub fn visit_indexed_f64[r1, r2, r3](v: inout StateVisitor, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3), val: Float64) -> Unit {
+    if not float_is_finite(val) {
+        v.non_finite = true
+        return ()
+    }
+    let c = Geometry.canon_f64(val)
+    let h = hash_indexed_header(v.hash64, 2, prefix, idx, comp, field)
+    v.hash64 = fnv1a64_byte(fnv1a64_i64(h, float_to_bits(c)), 30)
+    if v.mode == VISITOR_CAPTURE {
+        visitor_capture_push_indexed(inout v, prefix, idx, comp, field, StateVal.VF64(c))
+    }
+}
+
+pub fn visit_indexed_bool[r1, r2, r3](v: inout StateVisitor, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3), val: Bool) -> Unit {
+    let h = hash_indexed_header(v.hash64, 3, prefix, idx, comp, field)
+    var b = 0
+    if val {
+        b = 1
+    }
+    v.hash64 = fnv1a64_byte(fnv1a64_byte(h, b), 30)
+    if v.mode == VISITOR_CAPTURE {
+        visitor_capture_push_indexed(inout v, prefix, idx, comp, field, StateVal.VBool(val))
+    }
+}
+
+pub fn visit_indexed_bytes[r1, r2, r3, r4](v: inout StateVisitor, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3), val: Slice(r4)) -> Unit {
+    let h0 = hash_indexed_header(v.hash64, 4, prefix, idx, comp, field)
+    let h1 = fnv1a64_i64(h0, slice_len(val))
+    v.hash64 = fnv1a64_byte(fnv1a64_slice(h1, val), 30)
+    if v.mode == VISITOR_CAPTURE {
+        match bytes_from_slice(val) {
+            err(_) => {
+                v.oom = true
+            }
+            ok(vb) => {
+                visitor_capture_push_indexed(inout v, prefix, idx, comp, field, StateVal.VBytes(vb))
+            }
+        }
+    }
+}
+
+pub fn hash_records_64(recs: read List(StateRecord)) -> Bytes {
+    var h = fnv1a64_init()
+    let n = list_len(read recs)
+    for i in 0 .. n {
+        match list_get(read recs, i) {
+            ok(rec) => {
+                let tag = val_tag(read rec.val)
+                match bytes_slice(read rec.owner, 0, bytes_len(read rec.owner)) {
+                    ok(osl) => {
+                        match bytes_slice(read rec.component, 0, bytes_len(read rec.component)) {
+                            ok(csl) => {
+                                match bytes_slice(read rec.field, 0, bytes_len(read rec.field)) {
+                                    ok(fsl) => {
+                                        let hh = hash_record_header(h, tag, osl, csl, fsl)
+                                        h = hash_val_only(hh, read rec.val)
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return hex_u64_sso(splitmix64_finalize(h))
+}
+
+pub fn free_reader(r: take StateReader) -> Unit {
+    let StateReader { state_schema_version: _, tick: _, cursor: _, records: recs } = r
+    list_free(take recs)
+}
+
+pub fn reader_remaining(r: read StateReader) -> Int {
+    return list_len(read r.records) -% r.cursor
+}
+
+pub fn reader_tick(r: read StateReader) -> Int {
+    return r.tick
+}
+
+pub fn reader_schema_version(r: read StateReader) -> Int {
+    return r.state_schema_version
+}
+
+fn reader_next_matching[r1, r2, r3](r: inout StateReader, owner: Slice(r1), comp: Slice(r2), field: Slice(r3)) -> Result(StateVal, ReplayError) {
+    if r.cursor < 0 or r.cursor >= list_len(read r.records) {
+        return err(ReplayError.SnapshotMismatch)
+    }
+    let rec = try map_err(list_get(read r.records, r.cursor), |_| => ReplayError.SnapshotMismatch)
+    if not slice_eq_bytes(owner, read rec.owner) or not slice_eq_bytes(comp, read rec.component) or not slice_eq_bytes(field, read rec.field) {
+        return err(ReplayError.SnapshotMismatch)
+    }
+    r.cursor = r.cursor +% 1
+    return ok(rec.val)
+}
+
+pub fn read_int[r1, r2, r3](r: inout StateReader, owner: Slice(r1), comp: Slice(r2), field: Slice(r3)) -> Result(Int, ReplayError) {
+    let v = try reader_next_matching(inout r, owner, comp, field)
+    match v {
+        StateVal.VInt(iv) => {
+            return ok(iv)
+        }
+        _ => {
+            return err(ReplayError.SnapshotMismatch)
+        }
+    }
+}
+
+pub fn read_f64[r1, r2, r3](r: inout StateReader, owner: Slice(r1), comp: Slice(r2), field: Slice(r3)) -> Result(Float64, ReplayError) {
+    let v = try reader_next_matching(inout r, owner, comp, field)
+    match v {
+        StateVal.VF64(fv) => {
+            return map_err(Geometry.check_finite(fv), |_| => ReplayError.NonFiniteState)
+        }
+        StateVal.VInt(iv) => {
+            return ok(Geometry.canon_f64(int_to_float(iv)))
+        }
+        _ => {
+            return err(ReplayError.SnapshotMismatch)
+        }
+    }
+}
+
+pub fn read_bool[r1, r2, r3](r: inout StateReader, owner: Slice(r1), comp: Slice(r2), field: Slice(r3)) -> Result(Bool, ReplayError) {
+    let v = try reader_next_matching(inout r, owner, comp, field)
+    match v {
+        StateVal.VBool(bv) => {
+            return ok(bv)
+        }
+        _ => {
+            return err(ReplayError.SnapshotMismatch)
+        }
+    }
+}
+
+pub fn read_bytes[r1, r2, r3](r: inout StateReader, owner: Slice(r1), comp: Slice(r2), field: Slice(r3)) -> Result(Bytes, ReplayError) {
+    let v = try reader_next_matching(inout r, owner, comp, field)
+    match v {
+        StateVal.VBytes(bs) => {
+            return ok(bs)
+        }
+        _ => {
+            return err(ReplayError.SnapshotMismatch)
+        }
+    }
+}
+
+pub fn read_indexed_int[r1, r2, r3](r: inout StateReader, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3)) -> Result(Int, ReplayError) {
+    let ob = try format_indexed_owner(prefix, idx)
+    let osl = try map_err(bytes_slice(read ob, 0, bytes_len(read ob)), |_| => ReplayError.Oom)
+    return read_int(inout r, osl, comp, field)
+}
+
+pub fn read_indexed_f64[r1, r2, r3](r: inout StateReader, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3)) -> Result(Float64, ReplayError) {
+    let ob = try format_indexed_owner(prefix, idx)
+    let osl = try map_err(bytes_slice(read ob, 0, bytes_len(read ob)), |_| => ReplayError.Oom)
+    return read_f64(inout r, osl, comp, field)
+}
+
+pub fn read_indexed_bool[r1, r2, r3](r: inout StateReader, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3)) -> Result(Bool, ReplayError) {
+    let ob = try format_indexed_owner(prefix, idx)
+    let osl = try map_err(bytes_slice(read ob, 0, bytes_len(read ob)), |_| => ReplayError.Oom)
+    return read_bool(inout r, osl, comp, field)
+}
+
+pub fn read_indexed_bytes[r1, r2, r3](r: inout StateReader, prefix: Slice(r1), idx: Int, comp: Slice(r2), field: Slice(r3)) -> Result(Bytes, ReplayError) {
+    let ob = try format_indexed_owner(prefix, idx)
+    let osl = try map_err(bytes_slice(read ob, 0, bytes_len(read ob)), |_| => ReplayError.Oom)
+    return read_bytes(inout r, osl, comp, field)
+}
+
+pub fn visit_world(w: read World, v: inout StateVisitor) -> Unit {
+    let o_world = str_slice("world")
+    let c_meta = str_slice("meta")
+    visit_int(inout v, o_world, c_meta, str_slice("tick"), Ecs.world_tick(read w))
+    visit_int(inout v, o_world, c_meta, str_slice("next_spawn_serial"), Ecs.next_spawn_serial(read w))
+    visit_int(inout v, o_world, c_meta, str_slice("rng_state"), Ecs.world_rng_state(read w))
+    let sc = Ecs.slot_count(read w)
+    let fc = Ecs.free_slot_count(read w)
+    let lc = Ecs.entity_count(read w)
+    visit_int(inout v, o_world, c_meta, str_slice("slot_count"), sc)
+    visit_int(inout v, o_world, c_meta, str_slice("free_count"), fc)
+    visit_int(inout v, o_world, c_meta, str_slice("live_count"), lc)
+    let p_free = str_slice("free")
+    let c_slot = str_slice("slot")
+    let f_idx = str_slice("index")
+    for i in 0 .. fc {
+        match Ecs.free_slot_at(read w, i) {
+            ok(fs) => {
+                visit_indexed_int(inout v, p_free, i, c_slot, f_idx, fs)
+            }
+            err(_) => {
+            }
+        }
+    }
+    let p_slot = str_slice("slot")
+    for s in 0 .. sc {
+        match Ecs.slot_meta_at(read w, s) {
+            ok(sm) => {
+                visit_indexed_int(inout v, p_slot, s, c_meta, str_slice("gen"), sm.gen)
+                visit_indexed_bool(inout v, p_slot, s, c_meta, str_slice("alive"), sm.alive)
+                visit_indexed_int(inout v, p_slot, s, c_meta, str_slice("dense_row"), sm.dense_row)
+            }
+            err(_) => {
+            }
+        }
+    }
+    let p_row = str_slice("row")
+    let c_ent = str_slice("entity")
+    for r in 0 .. lc {
+        match Ecs.entity_id_at_row(read w, r) {
+            ok(eid) => {
+                visit_indexed_int(inout v, p_row, r, c_ent, str_slice("slot"), eid.slot)
+                visit_indexed_int(inout v, p_row, r, c_ent, str_slice("gen"), eid.gen)
+            }
+            err(_) => {
+            }
+        }
+        match Ecs.entity_serial_at_row(read w, r) {
+            ok(ser) => {
+                visit_indexed_int(inout v, p_row, r, c_ent, str_slice("serial"), ser)
+            }
+            err(_) => {
+            }
+        }
+        match Ecs.entity_key_at_row(read w, r) {
+            ok(key) => {
+                match bytes_slice(read key, 0, bytes_len(read key)) {
+                    ok(ksl) => {
+                        visit_indexed_bytes(inout v, p_row, r, c_ent, str_slice("key"), ksl)
+                    }
+                    err(_) => {
+                    }
+                }
+            }
+            err(_) => {
+            }
+        }
+        match Ecs.transform_at_row(read w, r) {
+            ok(tr) => {
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("pos.x"), tr.pos.x)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("pos.y"), tr.pos.y)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("pos.z"), tr.pos.z)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("rot.x"), tr.rot.x)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("rot.y"), tr.rot.y)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("rot.z"), tr.rot.z)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("rot.w"), tr.rot.w)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("scale.x"), tr.scale.x)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("scale.y"), tr.scale.y)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("scale.z"), tr.scale.z)
+            }
+            err(_) => {
+            }
+        }
+        match Ecs.velocity_at_row(read w, r) {
+            ok(vel) => {
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("vel.x"), vel.x)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("vel.y"), vel.y)
+                visit_indexed_f64(inout v, p_row, r, c_ent, str_slice("vel.z"), vel.z)
+            }
+            err(_) => {
+            }
+        }
+        match Ecs.meta_at_row(read w, r) {
+            ok(meta) => {
+                visit_indexed_int(inout v, p_row, r, c_ent, str_slice("model_id"), meta.model_id)
+                visit_indexed_int(inout v, p_row, r, c_ent, str_slice("tag"), meta.tag)
+            }
+            err(_) => {
+            }
+        }
+    }
+}
+
+pub fn restore_world(w: inout World, r: inout StateReader) -> Result(Unit, ReplayError) {
+    let o_world = str_slice("world")
+    let c_meta = str_slice("meta")
+    let tick = try read_int(inout r, o_world, c_meta, str_slice("tick"))
+    let next_serial = try read_int(inout r, o_world, c_meta, str_slice("next_spawn_serial"))
+    let rng = try read_int(inout r, o_world, c_meta, str_slice("rng_state"))
+    let sc = try read_int(inout r, o_world, c_meta, str_slice("slot_count"))
+    let fc = try read_int(inout r, o_world, c_meta, str_slice("free_count"))
+    let lc = try read_int(inout r, o_world, c_meta, str_slice("live_count"))
+    if tick < 0 or next_serial < 1 or sc < 0 or sc > MAX_ENTITIES or fc < 0 or fc > sc or lc < 0 or lc > sc {
+        return err(ReplayError.SnapshotMismatch)
+    }
+    with var tmp = try map_err(Ecs.new_world(), |_| => ReplayError.Oom) {
+        Ecs.set_world_tick(inout tmp, tick)
+        Ecs.set_next_spawn_serial(inout tmp, next_serial)
+        Ecs.set_rng_seed(inout tmp, rng)
+        let p_free = str_slice("free")
+        let c_slot = str_slice("slot")
+        let f_idx = str_slice("index")
+        for i in 0 .. fc {
+            let fs = try read_indexed_int(inout r, p_free, i, c_slot, f_idx)
+            try map_err(Ecs.push_raw_free_slot(inout tmp, fs), |e| {
+                if Eq.eq(read e, read EcsError.Oom) {
+                    return ReplayError.Oom
+                }
+                return ReplayError.SnapshotMismatch
+            })
+        }
+        let p_slot = str_slice("slot")
+        for s in 0 .. sc {
+            let gen = try read_indexed_int(inout r, p_slot, s, c_meta, str_slice("gen"))
+            let alive = try read_indexed_bool(inout r, p_slot, s, c_meta, str_slice("alive"))
+            let drow = try read_indexed_int(inout r, p_slot, s, c_meta, str_slice("dense_row"))
+            try map_err(Ecs.push_raw_slot(inout tmp, gen, alive, drow), |e| {
+                if Eq.eq(read e, read EcsError.Oom) {
+                    return ReplayError.Oom
+                }
+                return ReplayError.SnapshotMismatch
+            })
+        }
+        let p_row = str_slice("row")
+        let c_ent = str_slice("entity")
+        for row in 0 .. lc {
+            let eslot = try read_indexed_int(inout r, p_row, row, c_ent, str_slice("slot"))
+            let egen = try read_indexed_int(inout r, p_row, row, c_ent, str_slice("gen"))
+            let eid = try map_err(Ecs.entity_id(eslot, egen), |_| => ReplayError.SnapshotMismatch)
+            let ser = try read_indexed_int(inout r, p_row, row, c_ent, str_slice("serial"))
+            let key = try read_indexed_bytes(inout r, p_row, row, c_ent, str_slice("key"))
+            let px = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("pos.x"))
+            let py = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("pos.y"))
+            let pz = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("pos.z"))
+            let rx = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("rot.x"))
+            let ry = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("rot.y"))
+            let rz = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("rot.z"))
+            let rw = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("rot.w"))
+            let sx = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("scale.x"))
+            let sy = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("scale.y"))
+            let sz = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("scale.z"))
+            let vx = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("vel.x"))
+            let vy = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("vel.y"))
+            let vz = try read_indexed_f64(inout r, p_row, row, c_ent, str_slice("vel.z"))
+            let mid = try read_indexed_int(inout r, p_row, row, c_ent, str_slice("model_id"))
+            let tag = try read_indexed_int(inout r, p_row, row, c_ent, str_slice("tag"))
+            let tr = Transform { pos: Vec3 { x: px, y: py, z: pz }, rot: Quat { x: rx, y: ry, z: rz, w: rw }, scale: Vec3 { x: sx, y: sy, z: sz } }
+            let vel = Vec3 { x: vx, y: vy, z: vz }
+            try map_err(Ecs.push_raw_row(inout tmp, eid, ser, read key, tr, vel, EntityMeta { model_id: mid, tag: tag }), |e| {
+                if Eq.eq(read e, read EcsError.Oom) {
+                    return ReplayError.Oom
+                }
+                return ReplayError.SnapshotMismatch
+            })
+        }
+        try map_err(Ecs.copy_world_from(inout w, read tmp), |e| {
+            if Eq.eq(read e, read EcsError.Oom) {
+                return ReplayError.Oom
+            }
+            return ReplayError.SnapshotMismatch
+        })
+        return ok(())
+    } close Ecs.free_world(take tmp)
+}
+
+fn append_json_pointer_segment(base: read Bytes, seg: read Bytes) -> Result(Bytes, ReplayError) {
+    with var b = try map_err(buf_new(bytes_len(read base) +% bytes_len(read seg) +% 8), |_| => ReplayError.Oom) {
+        try map_err(buf_append_bytes(inout b, read base), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 47), |_| => ReplayError.Oom)
+        let n = bytes_len(read seg)
+        for i in 0 .. n {
+            let c = unwrap_or(bytes_byte_at(read seg, i), 0)
+            if c == 126 {
+                try map_err(buf_append_slice(inout b, str_slice("~0")), |_| => ReplayError.Oom)
+            } else if c == 47 {
+                try map_err(buf_append_slice(inout b, str_slice("~1")), |_| => ReplayError.Oom)
+            } else {
+                try map_err(buf_push_byte(inout b, c), |_| => ReplayError.Oom)
+            }
+        }
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ReplayError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ReplayError.Oom)
+    } close buf_free(take b)
+}
+
+fn append_json_pointer_index(base: read Bytes, idx: Int) -> Result(Bytes, ReplayError) {
+    with var b = try map_err(buf_new(bytes_len(read base) +% 16), |_| => ReplayError.Oom) {
+        try map_err(buf_append_bytes(inout b, read base), |_| => ReplayError.Oom)
+        try map_err(buf_push_byte(inout b, 47), |_| => ReplayError.Oom)
+        try map_err(buf_append_int(inout b, idx), |_| => ReplayError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ReplayError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ReplayError.Oom)
+    } close buf_free(take b)
+}
+
+fn validate_json_node(doc: read JsonDoc, idx: Int, depth: Int, max_depth: Int, pointer: read Bytes) -> Result(Unit, JsonCheckErr) {
+    if depth > max_depth {
+        match bytes_clone(read pointer) {
+            ok(pc) => {
+                return err(JsonCheckErr { is_depth: true, is_oom: false, pointer: pc, key: "" })
+            }
+            err(_) => {
+                return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+            }
+        }
+    }
+    match Json.get_node(read doc, idx) {
+        err(_) => {
+            return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+        }
+        ok(node) => {
+            match node {
+                JsonVal.JObj(_, cnt) => {
+                    for i in 0 .. cnt {
+                        match Json.obj_entry_at(read doc, idx, i) {
+                            err(_) => {
+                                return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                            }
+                            ok(ei) => {
+                                for j in 0 .. i {
+                                    match Json.obj_entry_at(read doc, idx, j) {
+                                        err(_) => {
+                                            return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                        }
+                                        ok(ej) => {
+                                            if bytes_eq(read ei.key, read ej.key) {
+                                                match append_json_pointer_segment(read pointer, read ei.key) {
+                                                    ok(child_ptr) => {
+                                                        return err(JsonCheckErr { is_depth: false, is_oom: false, pointer: child_ptr, key: ei.key })
+                                                    }
+                                                    err(_) => {
+                                                        return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                match append_json_pointer_segment(read pointer, read ei.key) {
+                                    err(_) => {
+                                        return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                    }
+                                    ok(child_ptr) => {
+                                        try validate_json_node(read doc, ei.val_idx, depth +% 1, max_depth, read child_ptr)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return ok(())
+                }
+                JsonVal.JArr(_, cnt) => {
+                    for i in 0 .. cnt {
+                        match Json.arr_get(read doc, idx, i) {
+                            err(_) => {
+                                return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                            }
+                            ok(ci) => {
+                                match append_json_pointer_index(read pointer, i) {
+                                    err(_) => {
+                                        return err(JsonCheckErr { is_depth: false, is_oom: true, pointer: "", key: "" })
+                                    }
+                                    ok(child_ptr) => {
+                                        try validate_json_node(read doc, ci, depth +% 1, max_depth, read child_ptr)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return ok(())
+                }
+                _ => {
+                    return ok(())
+                }
+            }
+        }
+    }
+}
+
+pub fn validate_json_doc(doc: read JsonDoc, max_depth: Int) -> Result(Unit, JsonCheckErr) {
+    return validate_json_node(read doc, Json.root_idx(read doc), 0, max_depth, "")
+}
+
+pub fn append_json_escaped(out: inout ByteBuf, s: read Bytes) -> Result(Unit, ReplayError) {
+    try map_err(buf_push_byte(inout out, 34), |_| => ReplayError.Oom)
+    let n = bytes_len(read s)
+    for i in 0 .. n {
+        let c = unwrap_or(bytes_byte_at(read s, i), 0)
+        if c == 34 {
+            try map_err(buf_append_slice(inout out, str_slice("\\\"")), |_| => ReplayError.Oom)
+        } else if c == 92 {
+            try map_err(buf_append_slice(inout out, str_slice("\\\\")), |_| => ReplayError.Oom)
+        } else if c == 10 {
+            try map_err(buf_append_slice(inout out, str_slice("\\n")), |_| => ReplayError.Oom)
+        } else if c == 13 {
+            try map_err(buf_append_slice(inout out, str_slice("\\r")), |_| => ReplayError.Oom)
+        } else if c == 9 {
+            try map_err(buf_append_slice(inout out, str_slice("\\t")), |_| => ReplayError.Oom)
+        } else if c < 32 {
+            try map_err(buf_append_slice(inout out, str_slice("\\u00")), |_| => ReplayError.Oom)
+            try map_err(buf_push_byte(inout out, hex_nibble_ascii(c >> 4)), |_| => ReplayError.Oom)
+            try map_err(buf_push_byte(inout out, hex_nibble_ascii(c & 15)), |_| => ReplayError.Oom)
+        } else {
+            try map_err(buf_push_byte(inout out, c), |_| => ReplayError.Oom)
+        }
+    }
+    return map_err(buf_push_byte(inout out, 34), |_| => ReplayError.Oom)
+}
+
+pub fn append_records_json(recs: read List(StateRecord), start: Int, cnt: Int, out: inout ByteBuf) -> Result(Unit, ReplayError) {
+    try map_err(buf_push_byte(inout out, 91), |_| => ReplayError.Oom)
+    for i in 0 .. cnt {
+        if i > 0 {
+            try map_err(buf_push_byte(inout out, 44), |_| => ReplayError.Oom)
+        }
+        let rec = try map_err(list_get(read recs, start +% i), |_| => ReplayError.SnapshotMismatch)
+        try map_err(buf_append_slice(inout out, str_slice("{\"owner\":")), |_| => ReplayError.Oom)
+        try append_json_escaped(inout out, read rec.owner)
+        try map_err(buf_append_slice(inout out, str_slice(",\"component\":")), |_| => ReplayError.Oom)
+        try append_json_escaped(inout out, read rec.component)
+        try map_err(buf_append_slice(inout out, str_slice(",\"field\":")), |_| => ReplayError.Oom)
+        try append_json_escaped(inout out, read rec.field)
+        match rec.val {
+            StateVal.VInt(iv) => {
+                try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"i64\",\"value\":")), |_| => ReplayError.Oom)
+                try map_err(buf_append_int(inout out, iv), |_| => ReplayError.Oom)
+            }
+            StateVal.VF64(fv) => {
+                let cf = try map_err(Geometry.check_finite(fv), |_| => ReplayError.NonFiniteState)
+                try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"f64\",\"value\":")), |_| => ReplayError.Oom)
+                try map_err(buf_append_float(inout out, cf), |_| => ReplayError.Oom)
+            }
+            StateVal.VBool(bv) => {
+                try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"bool\",\"value\":")), |_| => ReplayError.Oom)
+                try map_err(Fmt.append_bool(inout out, bv), |_| => ReplayError.Oom)
+            }
+            StateVal.VBytes(bs) => {
+                try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"bytes\",\"value\":")), |_| => ReplayError.Oom)
+                try append_json_escaped(inout out, read bs)
+            }
+        }
+        try map_err(buf_push_byte(inout out, 125), |_| => ReplayError.Oom)
+    }
+    return map_err(buf_push_byte(inout out, 93), |_| => ReplayError.Oom)
+}
+
+pub fn encode_snapshot_json(tick: Int, state_schema_version: Int, digest64: read Bytes, v: read StateVisitor, out: inout ByteBuf) -> Result(Unit, ReplayError) {
+    try visitor_error(read v)
+    try map_err(buf_append_slice(inout out, str_slice("{\"schema_version\":")), |_| => ReplayError.Oom)
+    try map_err(buf_append_int(inout out, SNAPSHOT_SCHEMA_VERSION), |_| => ReplayError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice(",\"state_schema_version\":")), |_| => ReplayError.Oom)
+    try map_err(buf_append_int(inout out, state_schema_version), |_| => ReplayError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice(",\"tick\":")), |_| => ReplayError.Oom)
+    try map_err(buf_append_int(inout out, tick), |_| => ReplayError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice(",\"tick_digest_64\":")), |_| => ReplayError.Oom)
+    try append_json_escaped(inout out, read digest64)
+    try map_err(buf_append_slice(inout out, str_slice(",\"records\":")), |_| => ReplayError.Oom)
+    try append_records_json(read v.records, 0, list_len(read v.records), inout out)
+    return map_err(buf_push_byte(inout out, 125), |_| => ReplayError.Oom)
+}
+
+fn json_req_int(doc: read JsonDoc, obj_idx: Int, key: read Bytes) -> Result(Int, ReplayError) {
+    let vi = try map_err(Json.obj_get(read doc, obj_idx, read key), |e| {
+        if Eq.eq(read e, read JsonError.Oom) {
+            return ReplayError.Oom
+        }
+        return ReplayError.InvalidSchema
+    })
+    let node = try map_err(Json.get_node(read doc, vi), |_| => ReplayError.InvalidSchema)
+    return map_err(Json.as_int(node), |_| => ReplayError.InvalidSchema)
+}
+
+fn json_req_str(doc: read JsonDoc, obj_idx: Int, key: read Bytes) -> Result(Bytes, ReplayError) {
+    let vi = try map_err(Json.obj_get(read doc, obj_idx, read key), |e| {
+        if Eq.eq(read e, read JsonError.Oom) {
+            return ReplayError.Oom
+        }
+        return ReplayError.InvalidSchema
+    })
+    let node = try map_err(Json.get_node(read doc, vi), |_| => ReplayError.InvalidSchema)
+    match node {
+        JsonVal.JStr(s) => {
+            return ok(s)
+        }
+        _ => {
+            return err(ReplayError.InvalidSchema)
+        }
+    }
+}
+
+fn parse_records_array(doc: read JsonDoc, arr_idx: Int, out: inout List(StateRecord)) -> Result(Int, ReplayError) {
+    let cnt = try map_err(Json.arr_len(read doc, arr_idx), |_| => ReplayError.InvalidSchema)
+    if cnt < 0 or cnt > MAX_SNAPSHOT_RECORDS {
+        return err(ReplayError.InvalidSchema)
+    }
+    for i in 0 .. cnt {
+        let item_idx = try map_err(Json.arr_get(read doc, arr_idx, i), |_| => ReplayError.InvalidSchema)
+        let owner = try json_req_str(read doc, item_idx, "owner")
+        let comp = try json_req_str(read doc, item_idx, "component")
+        let field = try json_req_str(read doc, item_idx, "field")
+        let ty = try json_req_str(read doc, item_idx, "type")
+        let val_idx = try map_err(Json.obj_get(read doc, item_idx, "value"), |_| => ReplayError.InvalidSchema)
+        let vnode = try map_err(Json.get_node(read doc, val_idx), |_| => ReplayError.InvalidSchema)
+        if bytes_eq(read ty, "i64") {
+            let iv = try map_err(Json.as_int(vnode), |_| => ReplayError.InvalidSchema)
+            _ = try map_err(list_push(inout out, StateRecord { owner: owner, component: comp, field: field, val: StateVal.VInt(iv) }), |_| => ReplayError.Oom)
+        } else if bytes_eq(read ty, "f64") {
+            let fv = try map_err(Json.as_float(vnode), |_| => ReplayError.InvalidSchema)
+            let cf = try map_err(Geometry.check_finite(fv), |_| => ReplayError.NonFiniteState)
+            _ = try map_err(list_push(inout out, StateRecord { owner: owner, component: comp, field: field, val: StateVal.VF64(cf) }), |_| => ReplayError.Oom)
+        } else if bytes_eq(read ty, "bool") {
+            match vnode {
+                JsonVal.JBool(bv) => {
+                    _ = try map_err(list_push(inout out, StateRecord { owner: owner, component: comp, field: field, val: StateVal.VBool(bv) }), |_| => ReplayError.Oom)
+                }
+                _ => {
+                    return err(ReplayError.InvalidSchema)
+                }
+            }
+        } else if bytes_eq(read ty, "bytes") {
+            match vnode {
+                JsonVal.JStr(bs) => {
+                    _ = try map_err(list_push(inout out, StateRecord { owner: owner, component: comp, field: field, val: StateVal.VBytes(bs) }), |_| => ReplayError.Oom)
+                }
+                _ => {
+                    return err(ReplayError.InvalidSchema)
+                }
+            }
+        } else {
+            return err(ReplayError.InvalidSchema)
+        }
+    }
+    return ok(cnt)
+}
+
+pub fn decode_snapshot_json[r](raw: Slice(r), expected_state_schema: Int) -> Result(StateReader, ReplayError) {
+    with doc = try map_err(Json.parse(raw), |e| {
+        if Eq.eq(read e, read JsonError.Oom) {
+            return ReplayError.Oom
+        }
+        if Eq.eq(read e, read JsonError.DepthLimit) {
+            return ReplayError.DepthLimit
+        }
+        return ReplayError.InvalidSyntax
+    }) {
+        match validate_json_doc(read doc, MAX_JSON_DEPTH) {
+            err(ce) => {
+                if ce.is_oom {
+                    return err(ReplayError.Oom)
+                }
+                if ce.is_depth {
+                    return err(ReplayError.DepthLimit)
+                }
+                return err(ReplayError.DuplicateKey)
+            }
+            ok(_) => {
+            }
+        }
+        let root = Json.root_idx(read doc)
+        let sv = try json_req_int(read doc, root, "schema_version")
+        if sv != SNAPSHOT_SCHEMA_VERSION {
+            return err(ReplayError.IncompatibleSchema)
+        }
+        let ssv = try json_req_int(read doc, root, "state_schema_version")
+        if expected_state_schema > 0 and ssv != expected_state_schema {
+            return err(ReplayError.IncompatibleSchema)
+        }
+        let tick = try json_req_int(read doc, root, "tick")
+        if tick < 0 {
+            return err(ReplayError.InvalidSchema)
+        }
+        let expected_dig = try json_req_str(read doc, root, "tick_digest_64")
+        let recs_idx = try map_err(Json.obj_get(read doc, root, "records"), |_| => ReplayError.InvalidSchema)
+        var recs = try map_err(list_new(StateRecord, 64), |_| => ReplayError.Oom)
+        match parse_records_array(read doc, recs_idx, inout recs) {
+            err(e) => {
+                list_free(take recs)
+                return err(e)
+            }
+            ok(_) => {
+            }
+        }
+        let got_dig = hash_records_64(read recs)
+        if not bytes_eq(read got_dig, read expected_dig) {
+            list_free(take recs)
+            return err(ReplayError.SnapshotMismatch)
+        }
+        return ok(StateReader { state_schema_version: ssv, tick: tick, cursor: 0, records: recs })
+    } close Json.free_doc(take doc)
+}
+
+pub fn free_tape(t: take ReplayTape) -> Unit {
+    let ReplayTape { schema_version: _, state_schema_version: _, name: _, scene_path: _, tick_count: _, keyframe_interval: _, inputs: ins, tick_digests_64: td, final_sha256: _, keyframes: kf, keyframe_records: kr } = t
+    list_free(take kr)
+    list_free(take kf)
+    list_free(take td)
+    list_free(take ins)
+}
+
+fn is_hex_str(s: read Bytes, want_len: Int) -> Bool {
+    if bytes_len(read s) != want_len {
+        return false
+    }
+    for i in 0 .. want_len {
+        let c = unwrap_or(bytes_byte_at(read s, i), 0)
+        let ok_d = (c >= 48 and c <= 57) or (c >= 97 and c <= 102)
+        if not ok_d {
+            return false
+        }
+    }
+    return true
+}
+
+pub fn parse_tape_json[r](raw: Slice(r)) -> Result(ReplayTape, ReplayError) {
+    with doc = try map_err(Json.parse(raw), |e| {
+        if Eq.eq(read e, read JsonError.Oom) {
+            return ReplayError.Oom
+        }
+        if Eq.eq(read e, read JsonError.DepthLimit) {
+            return ReplayError.DepthLimit
+        }
+        return ReplayError.InvalidSyntax
+    }) {
+        match validate_json_doc(read doc, MAX_JSON_DEPTH) {
+            err(ce) => {
+                if ce.is_oom {
+                    return err(ReplayError.Oom)
+                }
+                if ce.is_depth {
+                    return err(ReplayError.DepthLimit)
+                }
+                return err(ReplayError.DuplicateKey)
+            }
+            ok(_) => {
+            }
+        }
+        let root = Json.root_idx(read doc)
+        let sv = try json_req_int(read doc, root, "schema_version")
+        if sv != REPLAY_SCHEMA_VERSION {
+            return err(ReplayError.IncompatibleSchema)
+        }
+        let ssv = try json_req_int(read doc, root, "state_schema_version")
+        let name = try json_req_str(read doc, root, "name")
+        let scene_path = try json_req_str(read doc, root, "scene_path")
+        let tick_count = try json_req_int(read doc, root, "tick_count")
+        let kf_interval = try json_req_int(read doc, root, "keyframe_interval")
+        let final_sha = try json_req_str(read doc, root, "final_sha256")
+        if ssv < 1 or tick_count < 0 or tick_count > MAX_REPLAY_TICKS or kf_interval < 1 or not is_hex_str(read final_sha, 64) {
+            return err(ReplayError.InvalidTape)
+        }
+        let ins_idx = try map_err(Json.obj_get(read doc, root, "inputs"), |_| => ReplayError.InvalidTape)
+        let td_idx = try map_err(Json.obj_get(read doc, root, "tick_digests_64"), |_| => ReplayError.InvalidTape)
+        let kf_idx = try map_err(Json.obj_get(read doc, root, "keyframes"), |_| => ReplayError.InvalidTape)
+        var inputs = try map_err(list_new(InputRun, 16), |_| => ReplayError.Oom)
+        match list_new(Bytes, 64) {
+            err(_) => {
+                list_free(take inputs)
+                return err(ReplayError.Oom)
+            }
+            ok(td0) => {
+                var tick_digests = td0
+                match list_new(KeyframeSpan, 16) {
+                    err(_) => {
+                        list_free(take tick_digests)
+                        list_free(take inputs)
+                        return err(ReplayError.Oom)
+                    }
+                    ok(kf0) => {
+                        var keyframes = kf0
+                        match list_new(StateRecord, 64) {
+                            err(_) => {
+                                list_free(take keyframes)
+                                list_free(take tick_digests)
+                                list_free(take inputs)
+                                return err(ReplayError.Oom)
+                            }
+                            ok(kr0) => {
+                                var kf_recs = kr0
+                                var parse_err = ReplayError.InvalidTape
+                                var ok_flag = true
+                                match Json.arr_len(read doc, ins_idx) {
+                                    err(_) => {
+                                        ok_flag = false
+                                    }
+                                    ok(icnt) => {
+                                        var sum_ticks = 0
+                                        for i in 0 .. icnt {
+                                            if not ok_flag {
+                                                break
+                                            }
+                                            match Json.arr_get(read doc, ins_idx, i) {
+                                                err(_) => {
+                                                    ok_flag = false
+                                                }
+                                                ok(ridx) => {
+                                                    let cnt_r = json_req_int(read doc, ridx, "count")
+                                                    let mx_r = json_req_int(read doc, ridx, "move_x")
+                                                    let mz_r = json_req_int(read doc, ridx, "move_z")
+                                                    let btn_r = json_req_int(read doc, ridx, "buttons")
+                                                    if is_ok(cnt_r) and is_ok(mx_r) and is_ok(mz_r) and is_ok(btn_r) {
+                                                        let c = unwrap_or(cnt_r, 0)
+                                                        let mx = unwrap_or(mx_r, 0)
+                                                        let mz = unwrap_or(mz_r, 0)
+                                                        let btn = unwrap_or(btn_r, 0)
+                                                        if c < 1 or mx < -1000 or mx > 1000 or mz < -1000 or mz > 1000 {
+                                                            ok_flag = false
+                                                        } else {
+                                                            sum_ticks = sum_ticks +% c
+                                                            if not is_ok(list_push(inout inputs, InputRun { count: c, move_x_q: mx, move_z_q: mz, buttons: btn })) {
+                                                                parse_err = ReplayError.Oom
+                                                                ok_flag = false
+                                                            }
+                                                        }
+                                                    } else {
+                                                        ok_flag = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if ok_flag and sum_ticks != tick_count {
+                                            ok_flag = false
+                                        }
+                                    }
+                                }
+                                if ok_flag {
+                                    match Json.arr_len(read doc, td_idx) {
+                                        err(_) => {
+                                            ok_flag = false
+                                        }
+                                        ok(tcnt) => {
+                                            if tcnt != tick_count {
+                                                ok_flag = false
+                                            } else {
+                                                for i in 0 .. tcnt {
+                                                    if not ok_flag {
+                                                        break
+                                                    }
+                                                    match Json.arr_get(read doc, td_idx, i) {
+                                                        err(_) => {
+                                                            ok_flag = false
+                                                        }
+                                                        ok(didx) => {
+                                                            match Json.get_node(read doc, didx) {
+                                                                ok(dnode) => {
+                                                                    match dnode {
+                                                                        JsonVal.JStr(ds) => {
+                                                                            if not is_hex_str(read ds, 16) {
+                                                                                ok_flag = false
+                                                                            } else if not is_ok(list_push(inout tick_digests, ds)) {
+                                                                                parse_err = ReplayError.Oom
+                                                                                ok_flag = false
+                                                                            }
+                                                                        }
+                                                                        _ => {
+                                                                            ok_flag = false
+                                                                        }
+                                                                    }
+                                                                }
+                                                                err(_) => {
+                                                                    ok_flag = false
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if ok_flag {
+                                    match Json.arr_len(read doc, kf_idx) {
+                                        err(_) => {
+                                            ok_flag = false
+                                        }
+                                        ok(kcnt) => {
+                                            var prev_tick = -1
+                                            for i in 0 .. kcnt {
+                                                if not ok_flag {
+                                                    break
+                                                }
+                                                match Json.arr_get(read doc, kf_idx, i) {
+                                                    err(_) => {
+                                                        ok_flag = false
+                                                    }
+                                                    ok(kobj) => {
+                                                        let kt_r = json_req_int(read doc, kobj, "tick")
+                                                        let kd_r = json_req_str(read doc, kobj, "tick_digest_64")
+                                                        let ks_r = json_req_str(read doc, kobj, "checkpoint_sha256")
+                                                        let kr_idx_r = Json.obj_get(read doc, kobj, "records")
+                                                        if is_ok(kt_r) and is_ok(kd_r) and is_ok(ks_r) and is_ok(kr_idx_r) {
+                                                            let kt = unwrap_or(kt_r, -1)
+                                                            let kd = unwrap_or(kd_r, "")
+                                                            let ks = unwrap_or(ks_r, "")
+                                                            let kr_idx = unwrap_or(kr_idx_r, -1)
+                                                            if kt <= prev_tick or kt < 0 or kt > tick_count or not is_hex_str(read kd, 16) or not is_hex_str(read ks, 64) {
+                                                                ok_flag = false
+                                                            } else {
+                                                                prev_tick = kt
+                                                                let rec_start = list_len(read kf_recs)
+                                                                match parse_records_array(read doc, kr_idx, inout kf_recs) {
+                                                                    err(re) => {
+                                                                        parse_err = re
+                                                                        ok_flag = false
+                                                                    }
+                                                                    ok(rcnt) => {
+                                                                        if not is_ok(list_push(inout keyframes, KeyframeSpan { tick: kt, tick_digest_64: kd, checkpoint_sha256: ks, rec_start: rec_start, rec_count: rcnt })) {
+                                                                            parse_err = ReplayError.Oom
+                                                                            ok_flag = false
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            ok_flag = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if not ok_flag {
+                                    list_free(take kf_recs)
+                                    list_free(take keyframes)
+                                    list_free(take tick_digests)
+                                    list_free(take inputs)
+                                    return err(parse_err)
+                                }
+                                return ok(ReplayTape { schema_version: sv, state_schema_version: ssv, name: name, scene_path: scene_path, tick_count: tick_count, keyframe_interval: kf_interval, inputs: inputs, tick_digests_64: tick_digests, final_sha256: final_sha, keyframes: keyframes, keyframe_records: kf_recs })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } close Json.free_doc(take doc)
+}
+
+pub fn tape_tick_count(t: read ReplayTape) -> Int {
+    return t.tick_count
+}
+
+pub fn tape_scene_path(t: read ReplayTape) -> Result(Bytes, ReplayError) {
+    return map_err(bytes_clone(read t.scene_path), |_| => ReplayError.Oom)
+}
+
+pub fn tape_name(t: read ReplayTape) -> Result(Bytes, ReplayError) {
+    return map_err(bytes_clone(read t.name), |_| => ReplayError.Oom)
+}
+
+pub fn tape_final_sha256(t: read ReplayTape) -> Result(Bytes, ReplayError) {
+    return map_err(bytes_clone(read t.final_sha256), |_| => ReplayError.Oom)
+}
+
+pub fn tape_digest_at(t: read ReplayTape, tick_1based: Int) -> Result(Bytes, ReplayError) {
+    let idx = tick_1based -% 1
+    return map_err(list_get(read t.tick_digests_64, idx), |_| => ReplayError.InvalidTape)
+}
+
+pub fn tape_input_at(t: read ReplayTape, tick_1based: Int) -> TickInput {
+    var rem = tick_1based -% 1
+    let n = list_len(read t.inputs)
+    for i in 0 .. n {
+        match list_get(read t.inputs, i) {
+            ok(run) => {
+                if rem < run.count {
+                    return TickInput { move_x_q: run.move_x_q, move_z_q: run.move_z_q, buttons: run.buttons, seq: tick_1based }
+                }
+                rem = rem -% run.count
+            }
+            err(_) => {
+                return tick_input_zero(tick_1based)
+            }
+        }
+    }
+    return tick_input_zero(tick_1based)
+}
+
+pub fn tape_find_keyframe(t: read ReplayTape, tick: Int) -> Int {
+    let n = list_len(read t.keyframes)
+    for i in 0 .. n {
+        match list_get(read t.keyframes, i) {
+            ok(kf) => {
+                if kf.tick == tick {
+                    return i
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return -1
+}
+
+pub fn format_state_val(v: read StateVal) -> Result(Bytes, ReplayError) {
+    with var b = try map_err(buf_new(32), |_| => ReplayError.Oom) {
+        match read v {
+            StateVal.VInt(iv) => {
+                try map_err(buf_append_int(inout b, iv), |_| => ReplayError.Oom)
+            }
+            StateVal.VF64(fv) => {
+                try map_err(buf_append_float(inout b, Geometry.canon_f64(fv)), |_| => ReplayError.Oom)
+            }
+            StateVal.VBool(bv) => {
+                try map_err(Fmt.append_bool(inout b, bv), |_| => ReplayError.Oom)
+            }
+            StateVal.VBytes(bs) => {
+                try map_err(buf_append_bytes(inout b, read bs), |_| => ReplayError.Oom)
+            }
+        }
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ReplayError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ReplayError.Oom)
+    } close buf_free(take b)
+}
+
+fn state_val_eq(a: read StateVal, b: read StateVal) -> Bool {
+    match read a {
+        StateVal.VInt(ia) => {
+            match read b {
+                StateVal.VInt(ib) => {
+                    return ia == ib
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        StateVal.VF64(fa) => {
+            match read b {
+                StateVal.VF64(fb) => {
+                    return float_to_bits(Geometry.canon_f64(fa)) == float_to_bits(Geometry.canon_f64(fb))
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        StateVal.VBool(ba) => {
+            match read b {
+                StateVal.VBool(bb) => {
+                    return ba == bb
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+        StateVal.VBytes(sa) => {
+            match read b {
+                StateVal.VBytes(sb) => {
+                    return bytes_eq(read sa, read sb)
+                }
+                _ => {
+                    return false
+                }
+            }
+        }
+    }
+}
+
+pub fn diff_records_against_span(exp_all: read List(StateRecord), exp_start: Int, exp_cnt: Int, act: read List(StateRecord), first_div_tick: Int, sample_tick: Int) -> Result(DiffResult, ReplayError) {
+    let act_cnt = list_len(read act)
+    var min_cnt = exp_cnt
+    if act_cnt < min_cnt {
+        min_cnt = act_cnt
+    }
+    for i in 0 .. min_cnt {
+        let er = try map_err(list_get(read exp_all, exp_start +% i), |_| => ReplayError.InvalidTape)
+        let ar = try map_err(list_get(read act, i), |_| => ReplayError.InvalidTape)
+        let same_key = bytes_eq(read er.owner, read ar.owner) and bytes_eq(read er.component, read ar.component) and bytes_eq(read er.field, read ar.field)
+        if not same_key {
+            let ev = try format_state_val(read er.val)
+            let av = try format_state_val(read ar.val)
+            return ok(DiffResult { matched: false, mode: "field_diff", first_diverging_tick: first_div_tick, sample_tick: sample_tick, owner: er.owner, component: er.component, field: er.field, expected: ev, actual: av })
+        }
+        if not state_val_eq(read er.val, read ar.val) {
+            let ev = try format_state_val(read er.val)
+            let av = try format_state_val(read ar.val)
+            return ok(DiffResult { matched: false, mode: "field_diff", first_diverging_tick: first_div_tick, sample_tick: sample_tick, owner: er.owner, component: er.component, field: er.field, expected: ev, actual: av })
+        }
+    }
+    if exp_cnt != act_cnt {
+        if exp_cnt > act_cnt {
+            let er = try map_err(list_get(read exp_all, exp_start +% act_cnt), |_| => ReplayError.InvalidTape)
+            let ev = try format_state_val(read er.val)
+            return ok(DiffResult { matched: false, mode: "field_diff", first_diverging_tick: first_div_tick, sample_tick: sample_tick, owner: er.owner, component: er.component, field: er.field, expected: ev, actual: "<missing>" })
+        }
+        let ar = try map_err(list_get(read act, exp_cnt), |_| => ReplayError.InvalidTape)
+        let av = try format_state_val(read ar.val)
+        return ok(DiffResult { matched: false, mode: "field_diff", first_diverging_tick: first_div_tick, sample_tick: sample_tick, owner: ar.owner, component: ar.component, field: ar.field, expected: "<missing>", actual: av })
+    }
+    return ok(DiffResult { matched: true, mode: "matched", first_diverging_tick: -1, sample_tick: -1, owner: "", component: "", field: "", expected: "", actual: "" })
+}
+
+pub fn diff_tape_keyframe(tape: read ReplayTape, kf_index: Int, v: read StateVisitor, first_div_tick: Int) -> Result(DiffResult, ReplayError) {
+    let kf = try map_err(list_get(read tape.keyframes, kf_index), |_| => ReplayError.InvalidTape)
+    return diff_records_against_span(read tape.keyframe_records, kf.rec_start, kf.rec_count, read v.records, first_div_tick, kf.tick)
+}
+
+pub fn write_snapshot_file(path: read Bytes, tick: Int, state_schema_version: Int, digest64: read Bytes, v: read StateVisitor) -> Result(Unit, ReplayError) with Files {
+    with var out = try map_err(buf_new(512), |_| => ReplayError.Oom) {
+        try encode_snapshot_json(tick, state_schema_version, read digest64, read v, inout out)
+        _ = try map_err(file_write_buf(read path, read out), |c| {
+            if c == 2 {
+                return ReplayError.Oom
+            }
+            return ReplayError.Io
+        })
+        try map_err(file_sync(read path), |_| => ReplayError.Io)
+        return ok(())
+    } close buf_free(take out)
+}
+
+pub fn read_snapshot_file(path: read Bytes, expected_state_schema: Int) -> Result(StateReader, ReplayError) with Files {
+    with buf = try map_err(file_read_buf(read path, 4194304), |c| {
+        if c == 2 {
+            return ReplayError.Oom
+        }
+        return ReplayError.Io
+    }) {
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => ReplayError.Oom)
+        return decode_snapshot_json(sl, expected_state_schema)
+    } close buf_free(take buf)
+}
+
+pub fn read_tape_file(path: read Bytes) -> Result(ReplayTape, ReplayError) with Files {
+    with buf = try map_err(file_read_buf(read path, 4194304), |c| {
+        if c == 2 {
+            return ReplayError.Oom
+        }
+        return ReplayError.Io
+    }) {
+        let sl = try map_err(buf_slice(read buf, 0, buf_len(read buf)), |_| => ReplayError.Oom)
+        return parse_tape_json(sl)
+    } close buf_free(take buf)
+}
+
+pub fn compute_final_sha256(digests: read List(Bytes), final_snap: read ByteBuf) -> Result(Bytes, ReplayError) {
+    with var acc = try map_err(buf_new(1024), |_| => ReplayError.Oom) {
+        let n = list_len(read digests)
+        for i in 0 .. n {
+            let d = try map_err(list_get(read digests, i), |_| => ReplayError.Oom)
+            try map_err(buf_append_bytes(inout acc, read d), |_| => ReplayError.Oom)
+            try map_err(buf_push_byte(inout acc, 10), |_| => ReplayError.Oom)
+        }
+        let fsl = try map_err(buf_slice(read final_snap, 0, buf_len(read final_snap)), |_| => ReplayError.Oom)
+        try map_err(buf_append_slice(inout acc, fsl), |_| => ReplayError.Oom)
+        let asl = try map_err(buf_slice(read acc, 0, buf_len(read acc)), |_| => ReplayError.Oom)
+        return checkpoint_sha256_hex(asl)
+    } close buf_free(take acc)
+}
+
+pub fn encode_inspect_records_json(v: read StateVisitor, entity_filter: read Bytes, out: inout ByteBuf) -> Result(Unit, ReplayError) {
+    let want_all = bytes_len(read entity_filter) == 0 or bytes_eq(read entity_filter, "world")
+    if want_all {
+        return append_records_json(read v.records, 0, list_len(read v.records), inout out)
+    }
+    try map_err(buf_push_byte(inout out, 91), |_| => ReplayError.Oom)
+    var written = 0
+    let n = list_len(read v.records)
+    var matched_row: Bytes = ""
+    for i in 0 .. n {
+        let rec = try map_err(list_get(read v.records, i), |_| => ReplayError.SnapshotMismatch)
+        if bytes_eq(read rec.field, "key") {
+            match rec.val {
+                StateVal.VBytes(kv) => {
+                    if bytes_eq(read kv, read entity_filter) {
+                        matched_row = try map_err(bytes_clone(read rec.owner), |_| => ReplayError.Oom)
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+    }
+    for i in 0 .. n {
+        let rec = try map_err(list_get(read v.records, i), |_| => ReplayError.SnapshotMismatch)
+        let hit = bytes_eq(read rec.owner, read entity_filter) or (bytes_len(read matched_row) > 0 and bytes_eq(read rec.owner, read matched_row))
+        if hit {
+            if written > 0 {
+                try map_err(buf_push_byte(inout out, 44), |_| => ReplayError.Oom)
+            }
+            try map_err(buf_append_slice(inout out, str_slice("{\"owner\":")), |_| => ReplayError.Oom)
+            try append_json_escaped(inout out, read rec.owner)
+            try map_err(buf_append_slice(inout out, str_slice(",\"component\":")), |_| => ReplayError.Oom)
+            try append_json_escaped(inout out, read rec.component)
+            try map_err(buf_append_slice(inout out, str_slice(",\"field\":")), |_| => ReplayError.Oom)
+            try append_json_escaped(inout out, read rec.field)
+            match rec.val {
+                StateVal.VInt(iv) => {
+                    try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"i64\",\"value\":")), |_| => ReplayError.Oom)
+                    try map_err(buf_append_int(inout out, iv), |_| => ReplayError.Oom)
+                }
+                StateVal.VF64(fv) => {
+                    try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"f64\",\"value\":")), |_| => ReplayError.Oom)
+                    try map_err(buf_append_float(inout out, Geometry.canon_f64(fv)), |_| => ReplayError.Oom)
+                }
+                StateVal.VBool(bv) => {
+                    try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"bool\",\"value\":")), |_| => ReplayError.Oom)
+                    try map_err(Fmt.append_bool(inout out, bv), |_| => ReplayError.Oom)
+                }
+                StateVal.VBytes(bs) => {
+                    try map_err(buf_append_slice(inout out, str_slice(",\"type\":\"bytes\",\"value\":")), |_| => ReplayError.Oom)
+                    try append_json_escaped(inout out, read bs)
+                }
+            }
+            try map_err(buf_push_byte(inout out, 125), |_| => ReplayError.Oom)
+            written = written +% 1
+        }
+    }
+    return map_err(buf_push_byte(inout out, 93), |_| => ReplayError.Oom)
+}
+
+test "checkpoint_sha256_hex matches NIST SHA-256 test vector" {
+    match buf_new(16) {
+        err(code) => {
+            expect(sim_is_active())
+            expect_eq(code, 2)
+        }
+        ok(b_init) => {
+            with var b = b_init {
+                match buf_append_slice(inout b, str_slice("abc")) {
+                    err(code) => {
+                        expect(sim_is_active())
+                        expect_eq(code, 2)
+                    }
+                    ok(_) => {
+                        let sl = try buf_slice(read b, 0, buf_len(read b))
+                        match checkpoint_sha256_hex(sl) {
+                            ok(hex) => {
+                                expect(bytes_eq(read hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+                            }
+                            err(e) => {
+                                expect(sim_is_active())
+                                expect(Eq.eq(read e, read ReplayError.Oom))
+                            }
+                        }
+                    }
+                }
+            } close buf_free(take b)
+        }
+    }
+}
+
+test "stack fnv1a64 splitmix64 matches cross-language Python reference vectors" {
+    expect(bytes_eq(read digest64_slice_hex(str_slice("")), "f52a15e9a9b5e89b"))
+    expect(bytes_eq(read digest64_slice_hex(str_slice("abc")), "0dd490490804b508"))
+    expect(bytes_eq(read digest64_slice_hex(str_slice("mist-tick-0")), "7a77a233beb34bfc"))
+}
+
+test "world snapshot round-trip preserves freed slot generation free-list serial and -0.0 normalization" {
+    handle Files with MockFiles {
+        match Ecs.new_world() {
+            err(e) => {
+                expect(sim_is_active())
+                expect(Eq.eq(read e, read EcsError.Oom))
+            }
+            ok(w0) => {
+                with var w = w0 {
+                    match Ecs.spawn_entity(inout w, "first", Ecs.transform_at(Geometry.vec3(-0.0, 2.5, -3.0)), Geometry.vec3(-0.0, 0.0, 0.0), 1, 1) {
+                        err(e) => {
+                            expect(sim_is_active())
+                            expect(Eq.eq(read e, read EcsError.Oom))
+                        }
+                        ok(e0) => {
+                            match Ecs.spawn_entity(inout w, "second", Ecs.transform_at(Geometry.vec3(4.0, 1.0, 0.0)), Geometry.vec3(0.0, 1.0, 0.0), 2, 2) {
+                                err(e) => {
+                                    expect(sim_is_active())
+                                    expect(Eq.eq(read e, read EcsError.Oom))
+                                }
+                                ok(e1) => {
+                                    match Ecs.despawn_entity(inout w, e0) {
+                                        err(e) => {
+                                            expect(sim_is_active())
+                                            expect(Eq.eq(read e, read EcsError.Oom))
+                                        }
+                                        ok(_) => {
+                                            Ecs.set_world_tick(inout w, 42)
+                                            _ = Ecs.next_rng_u64(inout w)
+                                            match new_visitor() {
+                                                err(e) => {
+                                                    expect(sim_is_active())
+                                                    expect(Eq.eq(read e, read ReplayError.Oom))
+                                                }
+                                                ok(v0) => {
+                                                    with var v = v0 {
+                                                        visitor_reset_digest(inout v)
+                                                        visit_world(read w, inout v)
+                                                        let dig_stack = visitor_finish_hex(read v)
+                                                        visitor_reset_capture(inout v)
+                                                        visit_world(read w, inout v)
+                                                        if not visitor_has_error(read v) {
+                                                            let dig_cap = visitor_finish_hex(read v)
+                                                            expect(bytes_eq(read dig_stack, read dig_cap))
+                                                            expect(bytes_eq(read dig_cap, read hash_records_64(read v.records)))
+                                                            match write_snapshot_file("snap.json", 42, 1, read dig_cap, read v) {
+                                                                err(e) => {
+                                                                    expect(sim_is_active())
+                                                                    expect(Eq.eq(read e, read ReplayError.Oom) or Eq.eq(read e, read ReplayError.Io))
+                                                                }
+                                                                ok(_) => {
+                                                                    match read_snapshot_file("snap.json", 1) {
+                                                                        err(e) => {
+                                                                            expect(sim_is_active())
+                                                                            expect(Eq.eq(read e, read ReplayError.Oom) or Eq.eq(read e, read ReplayError.Io))
+                                                                        }
+                                                                        ok(r0) => {
+                                                                            with var rd = r0 {
+                                                                                match Ecs.new_world() {
+                                                                                    err(e) => {
+                                                                                        expect(sim_is_active())
+                                                                                        expect(Eq.eq(read e, read EcsError.Oom))
+                                                                                    }
+                                                                                    ok(w2_0) => {
+                                                                                        with var w2 = w2_0 {
+                                                                                            match restore_world(inout w2, inout rd) {
+                                                                                                err(e) => {
+                                                                                                    expect(sim_is_active())
+                                                                                                    expect(Eq.eq(read e, read ReplayError.Oom))
+                                                                                                }
+                                                                                                ok(_) => {
+                                                                                                    expect_eq(Ecs.world_tick(read w2), 42)
+                                                                                                    expect_eq(Ecs.next_spawn_serial(read w2), 3)
+                                                                                                    expect_eq(Ecs.free_slot_count(read w2), 1)
+                                                                                                    expect(not Ecs.is_alive(read w2, e0))
+                                                                                                    expect(Ecs.is_alive(read w2, e1))
+                                                                                                    match Ecs.slot_meta_at(read w2, 0) {
+                                                                                                        ok(sm0) => {
+                                                                                                            expect_eq(sm0.gen, 1)
+                                                                                                            expect(not sm0.alive)
+                                                                                                        }
+                                                                                                        err(_) => {
+                                                                                                            expect(false)
+                                                                                                        }
+                                                                                                    }
+                                                                                                    visitor_reset_digest(inout v)
+                                                                                                    visit_world(read w2, inout v)
+                                                                                                    expect(bytes_eq(read visitor_finish_hex(read v), read dig_stack))
+                                                                                                }
+                                                                                            }
+                                                                                        } close Ecs.free_world(take w2)
+                                                                                    }
+                                                                                }
+                                                                            } close free_reader(take rd)
+                                                                        }
+                                                                    }
+                                                                    match read_snapshot_file("snap.json", 99) {
+                                                                        ok(bad_r) => {
+                                                                            free_reader(take bad_r)
+                                                                            expect(false)
+                                                                        }
+                                                                        err(e) => {
+                                                                            expect(Eq.eq(read e, read ReplayError.IncompatibleSchema) or (sim_is_active() and (Eq.eq(read e, read ReplayError.Oom) or Eq.eq(read e, read ReplayError.Io))))
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else {
+                                                            expect(sim_is_active())
+                                                        }
+                                                    } close free_visitor(take v)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } close Ecs.free_world(take w)
+            }
+        }
+    }
+}
+
+test "diff_records_against_span identifies field blame and detects duplicates" {
+    match new_visitor() {
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read ReplayError.Oom))
+        }
+        ok(v1_0) => {
+            with var v1 = v1_0 {
+                match new_visitor() {
+                    err(e) => {
+                        expect(sim_is_active())
+                        expect(Eq.eq(read e, read ReplayError.Oom))
+                    }
+                    ok(v2_0) => {
+                        with var v2 = v2_0 {
+                            visitor_reset_capture(inout v1)
+                            visit_int(inout v1, str_slice("game"), str_slice("courier"), str_slice("score"), 10)
+                            visit_f64(inout v1, str_slice("game"), str_slice("courier"), str_slice("energy"), 5.5)
+                            visitor_reset_capture(inout v2)
+                            visit_int(inout v2, str_slice("game"), str_slice("courier"), str_slice("score"), 10)
+                            visit_f64(inout v2, str_slice("game"), str_slice("courier"), str_slice("energy"), 9.25)
+                            if not visitor_has_error(read v1) and not visitor_has_error(read v2) {
+                                match diff_records_against_span(read v1.records, 0, list_len(read v1.records), read v2.records, 120, 120) {
+                                    err(e) => {
+                                        expect(sim_is_active())
+                                        expect(Eq.eq(read e, read ReplayError.Oom))
+                                    }
+                                    ok(diff) => {
+                                        expect(not diff.matched)
+                                        expect(bytes_eq(read diff.mode, "field_diff"))
+                                        expect_eq(diff.first_diverging_tick, 120)
+                                        expect_eq(diff.sample_tick, 120)
+                                        expect(bytes_eq(read diff.owner, "game"))
+                                        expect(bytes_eq(read diff.field, "energy"))
+                                        expect(bytes_eq(read diff.expected, "5.5"))
+                                        expect(bytes_eq(read diff.actual, "9.25"))
+                                    }
+                                }
+                            } else {
+                                expect(sim_is_active())
+                            }
+                        } close free_visitor(take v2)
+                    }
+                }
+            } close free_visitor(take v1)
+        }
+    }
+    let dup = str_slice("{\"a\":1,\"a\":2}")
+    match Json.parse(dup) {
+        err(e) => {
+            expect(sim_is_active())
+            expect(Eq.eq(read e, read JsonError.Oom))
+        }
+        ok(doc) => {
+            with d = doc {
+                match validate_json_doc(read d, MAX_JSON_DEPTH) {
+                    ok(_) => {
+                        expect(false)
+                    }
+                    err(ce) => {
+                        if not ce.is_oom {
+                            expect(not ce.is_depth)
+                            expect(bytes_eq(read ce.pointer, "/a"))
+                        } else {
+                            expect(sim_is_active())
+                        }
+                    }
+                }
+            } close Json.free_doc(take d)
+        }
+    }
+}

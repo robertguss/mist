@@ -1,0 +1,418 @@
+module Geometry
+
+import std.Math
+
+derive(Eq)
+pub enum GeometryError {
+    NonFinite,
+    InvalidBounds
+}
+
+pub const EPSILON_LEN_SQ: Float64 = 1.0e-18
+
+derive(Eq)
+pub value struct Vec3 {
+    x: Float64,
+    y: Float64,
+    z: Float64
+}
+
+derive(Eq)
+pub value struct Quat {
+    x: Float64,
+    y: Float64,
+    z: Float64,
+    w: Float64
+}
+
+derive(Eq)
+pub value struct Mat4 {
+    m00: Float64,
+    m01: Float64,
+    m02: Float64,
+    m03: Float64,
+    m10: Float64,
+    m11: Float64,
+    m12: Float64,
+    m13: Float64,
+    m20: Float64,
+    m21: Float64,
+    m22: Float64,
+    m23: Float64,
+    m30: Float64,
+    m31: Float64,
+    m32: Float64,
+    m33: Float64
+}
+
+derive(Eq)
+pub value struct Aabb {
+    min: Vec3,
+    max: Vec3
+}
+
+derive(Eq)
+pub value struct Color {
+    r: Float64,
+    g: Float64,
+    b: Float64,
+    a: Float64
+}
+
+pub fn canon_f64(x: Float64) -> Float64 {
+    if x == 0.0 {
+        return 0.0
+    }
+    return x
+}
+
+pub fn check_finite(x: Float64) -> Result(Float64, GeometryError) {
+    if not float_is_finite(x) {
+        return err(GeometryError.NonFinite)
+    }
+    return ok(canon_f64(x))
+}
+
+pub fn vec3(x: Float64, y: Float64, z: Float64) -> Vec3 {
+    return Vec3 { x: canon_f64(x), y: canon_f64(y), z: canon_f64(z) }
+}
+
+pub fn vec3_zero() -> Vec3 {
+    return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn vec3_one() -> Vec3 {
+    return Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+pub fn vec3_canon(v: Vec3) -> Vec3 {
+    return Vec3 { x: canon_f64(v.x), y: canon_f64(v.y), z: canon_f64(v.z) }
+}
+
+pub fn vec3_is_finite(v: Vec3) -> Bool {
+    return float_is_finite(v.x) and float_is_finite(v.y) and float_is_finite(v.z)
+}
+
+pub fn vec3_check_finite(v: Vec3) -> Result(Vec3, GeometryError) {
+    let x = try check_finite(v.x)
+    let y = try check_finite(v.y)
+    let z = try check_finite(v.z)
+    return ok(Vec3 { x: x, y: y, z: z })
+}
+
+pub fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+    return vec3(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+pub fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    return vec3(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+pub fn vec3_scale(v: Vec3, s: Float64) -> Vec3 {
+    return vec3(v.x * s, v.y * s, v.z * s)
+}
+
+pub fn vec3_neg(v: Vec3) -> Vec3 {
+    return vec3(-v.x, -v.y, -v.z)
+}
+
+pub fn vec3_dot(a: Vec3, b: Vec3) -> Float64 {
+    return canon_f64(a.x * b.x + a.y * b.y + a.z * b.z)
+}
+
+pub fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    return vec3(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x
+    )
+}
+
+pub fn vec3_len_sq(v: Vec3) -> Float64 {
+    return canon_f64(v.x * v.x + v.y * v.y + v.z * v.z)
+}
+
+pub fn vec3_len(v: Vec3) -> Float64 {
+    return canon_f64(float_sqrt(vec3_len_sq(v)))
+}
+
+pub fn vec3_lerp(a: Vec3, b: Vec3, t: Float64) -> Vec3 {
+    return vec3(Math.lerp(a.x, b.x, t), Math.lerp(a.y, b.y, t), Math.lerp(a.z, b.z, t))
+}
+
+pub fn vec3_min(a: Vec3, b: Vec3) -> Vec3 {
+    return vec3(float_min(a.x, b.x), float_min(a.y, b.y), float_min(a.z, b.z))
+}
+
+pub fn vec3_max(a: Vec3, b: Vec3) -> Vec3 {
+    return vec3(float_max(a.x, b.x), float_max(a.y, b.y), float_max(a.z, b.z))
+}
+
+pub fn safe_norm3(v: Vec3, fallback: Vec3) -> Vec3 {
+    let lsq = vec3_len_sq(v)
+    if not float_is_finite(lsq) or lsq <= EPSILON_LEN_SQ {
+        return vec3_canon(fallback)
+    }
+    let inv = 1.0 / float_sqrt(lsq)
+    if not float_is_finite(inv) {
+        return vec3_canon(fallback)
+    }
+    return vec3(v.x * inv, v.y * inv, v.z * inv)
+}
+
+pub fn quat(x: Float64, y: Float64, z: Float64, w: Float64) -> Quat {
+    return Quat { x: canon_f64(x), y: canon_f64(y), z: canon_f64(z), w: canon_f64(w) }
+}
+
+pub fn quat_identity() -> Quat {
+    return Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+pub fn quat_canon(q: Quat) -> Quat {
+    return Quat { x: canon_f64(q.x), y: canon_f64(q.y), z: canon_f64(q.z), w: canon_f64(q.w) }
+}
+
+pub fn quat_is_finite(q: Quat) -> Bool {
+    return float_is_finite(q.x) and float_is_finite(q.y) and float_is_finite(q.z) and float_is_finite(q.w)
+}
+
+pub fn quat_check_finite(q: Quat) -> Result(Quat, GeometryError) {
+    let x = try check_finite(q.x)
+    let y = try check_finite(q.y)
+    let z = try check_finite(q.z)
+    let w = try check_finite(q.w)
+    return ok(Quat { x: x, y: y, z: z, w: w })
+}
+
+pub fn quat_norm(q: Quat) -> Quat {
+    let lsq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if not float_is_finite(lsq) or lsq <= EPSILON_LEN_SQ {
+        return quat_identity()
+    }
+    let inv = 1.0 / float_sqrt(lsq)
+    if not float_is_finite(inv) {
+        return quat_identity()
+    }
+    return quat(q.x * inv, q.y * inv, q.z * inv, q.w * inv)
+}
+
+pub fn quat_from_axis_angle(axis: Vec3, rad: Float64) -> Quat {
+    if not float_is_finite(rad) {
+        return quat_identity()
+    }
+    let u = safe_norm3(axis, Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    let half = rad * 0.5
+    let s = Math.sin(half)
+    let c = Math.cos(half)
+    return quat_norm(Quat { x: u.x * s, y: u.y * s, z: u.z * s, w: c })
+}
+
+pub fn quat_conj(q: Quat) -> Quat {
+    return quat(-q.x, -q.y, -q.z, q.w)
+}
+
+pub fn quat_mul(a: Quat, b: Quat) -> Quat {
+    return quat(
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    )
+}
+
+pub fn quat_rotate_vec3(q: Quat, v: Vec3) -> Vec3 {
+    let u = Vec3 { x: q.x, y: q.y, z: q.z }
+    let t = vec3_scale(vec3_cross(u, v), 2.0)
+    return vec3_add(vec3_add(v, vec3_scale(t, q.w)), vec3_cross(u, t))
+}
+
+pub fn mat4_identity() -> Mat4 {
+    return Mat4 { m00: 1.0, m01: 0.0, m02: 0.0, m03: 0.0, m10: 0.0, m11: 1.0, m12: 0.0, m13: 0.0, m20: 0.0, m21: 0.0, m22: 1.0, m23: 0.0, m30: 0.0, m31: 0.0, m32: 0.0, m33: 1.0 }
+}
+
+pub fn mat4_is_finite(m: read Mat4) -> Bool {
+    return float_is_finite(m.m00) and float_is_finite(m.m01) and float_is_finite(m.m02) and float_is_finite(m.m03) and float_is_finite(m.m10) and float_is_finite(m.m11) and float_is_finite(m.m12) and float_is_finite(m.m13) and float_is_finite(m.m20) and float_is_finite(m.m21) and float_is_finite(m.m22) and float_is_finite(m.m23) and float_is_finite(m.m30) and float_is_finite(m.m31) and float_is_finite(m.m32) and float_is_finite(m.m33)
+}
+
+pub fn mat4_from_trs(pos: Vec3, rot: Quat, scale: Vec3) -> Mat4 {
+    let q = quat_norm(rot)
+    let xx = q.x * q.x
+    let yy = q.y * q.y
+    let zz = q.z * q.z
+    let xy = q.x * q.y
+    let xz = q.x * q.z
+    let yz = q.y * q.z
+    let wx = q.w * q.x
+    let wy = q.w * q.y
+    let wz = q.w * q.z
+    return Mat4 { m00: canon_f64((1.0 - 2.0 * (yy + zz)) * scale.x), m01: canon_f64((2.0 * (xy + wz)) * scale.x), m02: canon_f64((2.0 * (xz - wy)) * scale.x), m03: 0.0, m10: canon_f64((2.0 * (xy - wz)) * scale.y), m11: canon_f64((1.0 - 2.0 * (xx + zz)) * scale.y), m12: canon_f64((2.0 * (yz + wx)) * scale.y), m13: 0.0, m20: canon_f64((2.0 * (xz + wy)) * scale.z), m21: canon_f64((2.0 * (yz - wx)) * scale.z), m22: canon_f64((1.0 - 2.0 * (xx + yy)) * scale.z), m23: 0.0, m30: canon_f64(pos.x), m31: canon_f64(pos.y), m32: canon_f64(pos.z), m33: 1.0 }
+}
+
+pub fn mat4_mul(a: read Mat4, b: read Mat4) -> Mat4 {
+    return Mat4 { m00: canon_f64(a.m00 * b.m00 + a.m10 * b.m01 + a.m20 * b.m02 + a.m30 * b.m03), m01: canon_f64(a.m01 * b.m00 + a.m11 * b.m01 + a.m21 * b.m02 + a.m31 * b.m03), m02: canon_f64(a.m02 * b.m00 + a.m12 * b.m01 + a.m22 * b.m02 + a.m32 * b.m03), m03: canon_f64(a.m03 * b.m00 + a.m13 * b.m01 + a.m23 * b.m02 + a.m33 * b.m03), m10: canon_f64(a.m00 * b.m10 + a.m10 * b.m11 + a.m20 * b.m12 + a.m30 * b.m13), m11: canon_f64(a.m01 * b.m10 + a.m11 * b.m11 + a.m21 * b.m12 + a.m31 * b.m13), m12: canon_f64(a.m02 * b.m10 + a.m12 * b.m11 + a.m22 * b.m12 + a.m32 * b.m13), m13: canon_f64(a.m03 * b.m10 + a.m13 * b.m11 + a.m23 * b.m12 + a.m33 * b.m13), m20: canon_f64(a.m00 * b.m20 + a.m10 * b.m21 + a.m20 * b.m22 + a.m30 * b.m23), m21: canon_f64(a.m01 * b.m20 + a.m11 * b.m21 + a.m21 * b.m22 + a.m31 * b.m23), m22: canon_f64(a.m02 * b.m20 + a.m12 * b.m21 + a.m22 * b.m22 + a.m32 * b.m23), m23: canon_f64(a.m03 * b.m20 + a.m13 * b.m21 + a.m23 * b.m22 + a.m33 * b.m23), m30: canon_f64(a.m00 * b.m30 + a.m10 * b.m31 + a.m20 * b.m32 + a.m30 * b.m33), m31: canon_f64(a.m01 * b.m30 + a.m11 * b.m31 + a.m21 * b.m32 + a.m31 * b.m33), m32: canon_f64(a.m02 * b.m30 + a.m12 * b.m31 + a.m22 * b.m32 + a.m32 * b.m33), m33: canon_f64(a.m03 * b.m30 + a.m13 * b.m31 + a.m23 * b.m32 + a.m33 * b.m33) }
+}
+
+pub fn mat4_transform_point(m: read Mat4, p: Vec3) -> Vec3 {
+    return vec3(
+        m.m00 * p.x + m.m10 * p.y + m.m20 * p.z + m.m30,
+        m.m01 * p.x + m.m11 * p.y + m.m21 * p.z + m.m31,
+        m.m02 * p.x + m.m12 * p.y + m.m22 * p.z + m.m32
+    )
+}
+
+pub fn mat4_transform_vec(m: read Mat4, v: Vec3) -> Vec3 {
+    return vec3(
+        m.m00 * v.x + m.m10 * v.y + m.m20 * v.z,
+        m.m01 * v.x + m.m11 * v.y + m.m21 * v.z,
+        m.m02 * v.x + m.m12 * v.y + m.m22 * v.z
+    )
+}
+
+pub fn aabb_new(min_v: Vec3, max_v: Vec3) -> Result(Aabb, GeometryError) {
+    let lo = try vec3_check_finite(min_v)
+    let hi = try vec3_check_finite(max_v)
+    if lo.x > hi.x or lo.y > hi.y or lo.z > hi.z {
+        return err(GeometryError.InvalidBounds)
+    }
+    return ok(Aabb { min: lo, max: hi })
+}
+
+pub fn aabb_from_center_extents(center: Vec3, half: Vec3) -> Result(Aabb, GeometryError) {
+    let c = try vec3_check_finite(center)
+    let h = try vec3_check_finite(half)
+    if h.x < 0.0 or h.y < 0.0 or h.z < 0.0 {
+        return err(GeometryError.InvalidBounds)
+    }
+    return ok(Aabb { min: vec3_sub(c, h), max: vec3_add(c, h) })
+}
+
+pub fn aabb_is_valid(b: Aabb) -> Bool {
+    if not vec3_is_finite(b.min) or not vec3_is_finite(b.max) {
+        return false
+    }
+    return b.min.x <= b.max.x and b.min.y <= b.max.y and b.min.z <= b.max.z
+}
+
+pub fn aabb_center(b: Aabb) -> Vec3 {
+    return vec3_scale(vec3_add(b.min, b.max), 0.5)
+}
+
+pub fn aabb_extents(b: Aabb) -> Vec3 {
+    return vec3_scale(vec3_sub(b.max, b.min), 0.5)
+}
+
+pub fn aabb_union(a: Aabb, b: Aabb) -> Aabb {
+    return Aabb { min: vec3_min(a.min, b.min), max: vec3_max(a.max, b.max) }
+}
+
+pub fn aabb_expand(b: Aabb, margin: Float64) -> Aabb {
+    let m = vec3(margin, margin, margin)
+    return Aabb { min: vec3_sub(b.min, m), max: vec3_add(b.max, m) }
+}
+
+pub fn aabb_overlaps(a: Aabb, b: Aabb) -> Bool {
+    return a.min.x <= b.max.x and a.max.x >= b.min.x and a.min.y <= b.max.y and a.max.y >= b.min.y and a.min.z <= b.max.z and a.max.z >= b.min.z
+}
+
+pub fn aabb_contains_point(b: Aabb, p: Vec3) -> Bool {
+    return p.x >= b.min.x and p.x <= b.max.x and p.y >= b.min.y and p.y <= b.max.y and p.z >= b.min.z and p.z <= b.max.z
+}
+
+pub fn color_rgba(r: Float64, g: Float64, b: Float64, a: Float64) -> Color {
+    return Color { r: canon_f64(r), g: canon_f64(g), b: canon_f64(b), a: canon_f64(a) }
+}
+
+pub fn color_rgb(r: Float64, g: Float64, b: Float64) -> Color {
+    return color_rgba(r, g, b, 1.0)
+}
+
+pub fn color_is_finite(c: Color) -> Bool {
+    return float_is_finite(c.r) and float_is_finite(c.g) and float_is_finite(c.b) and float_is_finite(c.a)
+}
+
+pub fn color_clamp(c: Color) -> Color {
+    return color_rgba(
+        Math.clamp(c.r, 0.0, 1.0),
+        Math.clamp(c.g, 0.0, 1.0),
+        Math.clamp(c.b, 0.0, 1.0),
+        Math.clamp(c.a, 0.0, 1.0)
+    )
+}
+
+pub fn color_lerp(a: Color, b: Color, t: Float64) -> Color {
+    return color_rgba(
+        Math.lerp(a.r, b.r, t),
+        Math.lerp(a.g, b.g, t),
+        Math.lerp(a.b, b.b, t),
+        Math.lerp(a.a, b.a, t)
+    )
+}
+
+test "canon_f64 clears negative zero and check_finite rejects non-finite" {
+    let nz = -0.0
+    expect(float_to_bits(nz) != 0)
+    let cz = canon_f64(nz)
+    expect_eq(float_to_bits(cz), 0)
+    match check_finite(nz) {
+        ok(v) => {
+            expect_eq(float_to_bits(v), 0)
+        }
+        err(_) => {
+            expect(false)
+        }
+    }
+    let nan_v = float_from_bits(9221120237041090560)
+    let inf_v = float_from_bits(9218868437227405312)
+    expect(not is_ok(check_finite(nan_v)))
+    expect(not is_ok(check_finite(inf_v)))
+    expect(not vec3_is_finite(Vec3 { x: nan_v, y: 0.0, z: 0.0 }))
+}
+
+test "safe_norm3 and vec3 operations handle zero and non-zero vectors" {
+    let fb = vec3(0.0, 1.0, 0.0)
+    let n0 = safe_norm3(vec3_zero(), fb)
+    expect(Eq.eq(read n0, read fb))
+    let tiny = safe_norm3(vec3(1.0e-12, 0.0, 0.0), fb)
+    expect(Eq.eq(read tiny, read fb))
+    let n1 = safe_norm3(vec3(3.0, 4.0, 0.0), fb)
+    expect(float_abs(n1.x - 0.6) < 1.0e-12)
+    expect(float_abs(n1.y - 0.8) < 1.0e-12)
+    expect_eq(float_to_bits(n1.z), 0)
+    let cr = vec3_cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))
+    expect(Eq.eq(read cr, read vec3(0.0, 0.0, 1.0)))
+}
+
+test "quat and mat4 compose transforms deterministically" {
+    let q = quat_from_axis_angle(vec3(0.0, 1.0, 0.0), HALF_PI)
+    let r = quat_rotate_vec3(q, vec3(1.0, 0.0, 0.0))
+    expect(float_abs(r.x) < 1.0e-12)
+    expect(float_abs(r.y) < 1.0e-12)
+    expect(float_abs(r.z + 1.0) < 1.0e-12)
+    let m = mat4_from_trs(vec3(10.0, 2.0, -3.0), q, vec3(2.0, 2.0, 2.0))
+    expect(mat4_is_finite(read m))
+    let p = mat4_transform_point(read m, vec3(1.0, 0.0, 0.0))
+    expect(float_abs(p.x - 10.0) < 1.0e-12)
+    expect(float_abs(p.y - 2.0) < 1.0e-12)
+    expect(float_abs(p.z + 5.0) < 1.0e-12)
+    let id = mat4_identity()
+    let m2 = mat4_mul(read m, read id)
+    expect(Eq.eq(read m, read m2))
+}
+
+test "aabb and color validate bounds and overlaps" {
+    expect(not is_ok(aabb_new(vec3(2.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))))
+    match aabb_from_center_extents(vec3(0.0, 0.0, 0.0), vec3(1.0, 2.0, 3.0)) {
+        ok(b1) => {
+            expect(aabb_is_valid(b1))
+            expect(aabb_contains_point(b1, vec3(0.5, -1.0, 2.5)))
+            expect(not aabb_contains_point(b1, vec3(1.5, 0.0, 0.0)))
+            let b2 = aabb_expand(b1, 0.5)
+            expect(aabb_overlaps(b1, b2))
+            let c = color_clamp(color_rgba(-0.5, 0.5, 1.5, 2.0))
+            expect(Eq.eq(read c, read color_rgba(0.0, 0.5, 1.0, 1.0)))
+        }
+        err(_) => {
+            expect(false)
+        }
+    }
+}
