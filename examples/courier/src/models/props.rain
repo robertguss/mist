@@ -32,3 +32,24 @@ pub fn build_beacon(out: inout SdfBuilder) -> Result(Unit, MistError) {
     try Mist.sdf_set_group_root(inout out, g0, root)
     return ok(())
 }
+
+pub fn build_floating_island(out: inout SdfBuilder) -> Result(Unit, MistError) {
+    let m_meadow = try Mist.sdf_material(0.79, 0.77, 0.69, 0.82, 0.0, 0.0, true)
+    let m_trim = try Mist.sdf_material(0.70, 0.66, 0.58, 0.84, 0.02, 0.0, true)
+    let m_basalt = try Mist.sdf_material(0.42, 0.45, 0.50, 0.86, 0.05, 0.0, true)
+    let id_q = Mist.quat_identity()
+    let g0 = try Mist.sdf_begin_group(inout out, "floating_island", -1, "", Mist.vec3_zero(), id_q)
+    let deck0 = try Mist.sdf_rounded_box(inout out, "island/terrace", true, 2.40, 0.30, 1.90, 0.08, m_meadow)
+    let deck = try Mist.sdf_translate(inout out, deck0, Mist.vec3(0.0, -0.30, 0.0))
+    let rim0 = try Mist.sdf_rounded_box(inout out, "island/rim", true, 2.15, 0.34, 1.65, 0.08, m_trim)
+    let rim = try Mist.sdf_under(inout out, rim0, deck, -0.10)
+    let crag0 = try Mist.sdf_rounded_box(inout out, "island/crag_upper", true, 1.55, 0.52, 1.25, 0.14, m_basalt)
+    let crag = try Mist.sdf_under(inout out, crag0, rim, -0.12)
+    let spire0 = try Mist.sdf_cone(inout out, "island/crag_spire", true, 0.22, 1.05, 0.72, m_basalt)
+    let spire = try Mist.sdf_under(inout out, spire0, crag, -0.15)
+    let under_rock = try Mist.sdf_smooth_union(inout out, crag, spire, 0.10)
+    let top_cap = try Mist.sdf_union(inout out, deck, rim)
+    let root = try Mist.sdf_union(inout out, top_cap, under_rock)
+    try Mist.sdf_set_group_root(inout out, g0, root)
+    return ok(())
+}

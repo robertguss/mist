@@ -22,7 +22,16 @@ pub linear struct CourierGame {
     plat_base_x: Float64,
     plat_phase: Int,
     arches_crossed: Int,
-    ridden_platform: Bool
+    ridden_platform: Bool,
+    is_showcase: Bool,
+    beacons_total: Int,
+    beacon_mask: Int,
+    won: Bool,
+    failed: Bool,
+    plat2_slot: Int,
+    plat2_gen: Int,
+    plat2_base_x: Float64,
+    facing_yaw: Float64
 }
 
 pub fn new_courier() -> Result(CourierGame, MistError) {
@@ -33,33 +42,40 @@ pub fn new_courier() -> Result(CourierGame, MistError) {
             return err(e)
         }
         ok(atlas) => {
-            return ok(CourierGame { score: 0, beacons_lit: 0, player_energy: 100.0, grounded: true, player_slot: -1, player_gen: 0, trail: tr, has_sdf_physics: false, phys_atlas: atlas, body: Mist.physics_default_body(Mist.vec3_zero(), 0.35, 1.92), plat_slot: -1, plat_gen: 0, plat_base_x: 0.0, plat_phase: 0, arches_crossed: 0, ridden_platform: false })
+            return ok(CourierGame { score: 0, beacons_lit: 0, player_energy: 100.0, grounded: true, player_slot: -1, player_gen: 0, trail: tr, has_sdf_physics: false, phys_atlas: atlas, body: Mist.physics_default_body(Mist.vec3_zero(), 0.35, 1.92), plat_slot: -1, plat_gen: 0, plat_base_x: 0.0, plat_phase: 0, arches_crossed: 0, ridden_platform: false, is_showcase: false, beacons_total: 0, beacon_mask: 0, won: false, failed: false, plat2_slot: -1, plat2_gen: 0, plat2_base_x: 0.0, facing_yaw: 0.0 })
         }
     }
 }
 
 pub fn close_courier(app: take CourierGame) -> Unit {
-    let CourierGame { score: _, beacons_lit: _, player_energy: _, grounded: _, player_slot: _, player_gen: _, trail: tr, has_sdf_physics: _, phys_atlas: atlas, body: _, plat_slot: _, plat_gen: _, plat_base_x: _, plat_phase: _, arches_crossed: _, ridden_platform: _ } = app
+    let CourierGame { score: _, beacons_lit: _, player_energy: _, grounded: _, player_slot: _, player_gen: _, trail: tr, has_sdf_physics: _, phys_atlas: atlas, body: _, plat_slot: _, plat_gen: _, plat_base_x: _, plat_phase: _, arches_crossed: _, ridden_platform: _, is_showcase: _, beacons_total: _, beacon_mask: _, won: _, failed: _, plat2_slot: _, plat2_gen: _, plat2_base_x: _, facing_yaw: _ } = app
     Mist.physics_free_atlas(take atlas)
     list_free(take tr)
 }
 
-fn ensure_physics_atlas(app: inout CourierGame) -> Result(Unit, MistError) {
-    if Mist.physics_atlas_group_count(read app.phys_atlas) > 0 {
-        return ok(())
+fn ensure_physics_atlas(app: inout CourierGame, need_island: Bool) -> Result(Unit, MistError) {
+    if Mist.physics_atlas_group_count(read app.phys_atlas) == 0 {
+        with var b2 = try Mist.new_sdf_builder() {
+            try StoneArch.build_stone_arch(inout b2)
+            with m2 = try Mist.sdf_compile_model(read b2) {
+                try Mist.physics_atlas_append_model(inout app.phys_atlas, 2, read m2)
+            } close Mist.sdf_free_model(take m2)
+        } close Mist.free_sdf_builder(take b2)
+        with var b3 = try Mist.new_sdf_builder() {
+            try Props.build_platform(inout b3)
+            with m3 = try Mist.sdf_compile_model(read b3) {
+                try Mist.physics_atlas_append_model(inout app.phys_atlas, 3, read m3)
+            } close Mist.sdf_free_model(take m3)
+        } close Mist.free_sdf_builder(take b3)
     }
-    with var b2 = try Mist.new_sdf_builder() {
-        try StoneArch.build_stone_arch(inout b2)
-        with m2 = try Mist.sdf_compile_model(read b2) {
-            try Mist.physics_atlas_append_model(inout app.phys_atlas, 2, read m2)
-        } close Mist.sdf_free_model(take m2)
-    } close Mist.free_sdf_builder(take b2)
-    with var b3 = try Mist.new_sdf_builder() {
-        try Props.build_platform(inout b3)
-        with m3 = try Mist.sdf_compile_model(read b3) {
-            try Mist.physics_atlas_append_model(inout app.phys_atlas, 3, read m3)
-        } close Mist.sdf_free_model(take m3)
-    } close Mist.free_sdf_builder(take b3)
+    if need_island and not is_ok(Mist.physics_atlas_find_group(read app.phys_atlas, 5, 0)) {
+        with var b5 = try Mist.new_sdf_builder() {
+            try Props.build_floating_island(inout b5)
+            with m5 = try Mist.sdf_compile_model(read b5) {
+                try Mist.physics_atlas_append_model(inout app.phys_atlas, 5, read m5)
+            } close Mist.sdf_free_model(take m5)
+        } close Mist.free_sdf_builder(take b5)
+    }
     return ok(())
 }
 
@@ -75,14 +91,28 @@ pub fn courier_init(app: inout CourierGame, world: inout World) -> Result(Unit, 
     app.plat_phase = 0
     app.arches_crossed = 0
     app.ridden_platform = false
+    app.is_showcase = false
+    app.beacons_total = 0
+    app.beacon_mask = 0
+    app.won = false
+    app.failed = false
+    app.plat2_slot = -1
+    app.plat2_gen = 0
+    app.plat2_base_x = 0.0
+    app.facing_yaw = 0.0
     list_clear(inout app.trail)
     match Mist.find_entity_by_key(read world, "player") {
         ok(pid) => {
             app.player_slot = pid.slot
             app.player_gen = pid.gen
             if is_ok(Mist.find_entity_by_key(read world, "stone_arch_02")) {
-                try ensure_physics_atlas(inout app)
+                let sc_mode = is_ok(Mist.find_entity_by_key(read world, "beacon_03"))
+                try ensure_physics_atlas(inout app, sc_mode)
                 app.has_sdf_physics = true
+                app.is_showcase = sc_mode
+                if sc_mode {
+                    app.beacons_total = 3
+                }
                 let ptr = try Mist.get_transform(read world, pid)
                 app.body = Mist.physics_default_body(ptr.pos, 0.35, 1.92)
                 app.grounded = false
@@ -99,6 +129,23 @@ pub fn courier_init(app: inout CourierGame, world: inout World) -> Result(Unit, 
                         }
                     }
                     err(_) => {
+                    }
+                }
+                if sc_mode {
+                    match Mist.find_entity_by_key(read world, "platform_02") {
+                        ok(pl2id) => {
+                            app.plat2_slot = pl2id.slot
+                            app.plat2_gen = pl2id.gen
+                            match Mist.get_transform(read world, pl2id) {
+                                ok(pl2tr) => {
+                                    app.plat2_base_x = pl2tr.pos.x
+                                }
+                                err(_) => {
+                                }
+                            }
+                        }
+                        err(_) => {
+                        }
                     }
                 }
             }
@@ -247,7 +294,203 @@ fn courier_step_sdf_physics(app: inout CourierGame, world: inout World, input: r
     }
 }
 
+fn check_and_animate_beacon(app: inout CourierGame, world: inout World, key: read Bytes, bit: Int, ppos: Vec3) -> Unit {
+    match Mist.find_entity_by_key(read world, read key) {
+        ok(bid) => {
+            match Mist.get_transform(read world, bid) {
+                ok(btr) => {
+                    let already = (app.beacon_mask & bit) != 0
+                    if not already {
+                        let dx = ppos.x - btr.pos.x
+                        let dy = (ppos.y + 0.8) - btr.pos.y
+                        let dz = ppos.z - btr.pos.z
+                        let d2 = dx * dx + dy * dy + dz * dz
+                        if d2 <= 2.4 {
+                            app.beacon_mask = app.beacon_mask | bit
+                            app.beacons_lit = app.beacons_lit +% 1
+                            app.score = app.score +% 100
+                            let lifted = Transform { pos: Mist.vec3(btr.pos.x, Mist.canon_f64(btr.pos.y + 0.35), btr.pos.z), rot: btr.rot, scale: btr.scale }
+                            _ = Mist.set_transform(inout world, bid, lifted)
+                        }
+                    } else {
+                        let spin_rad = Mist.canon_f64(int_to_float(app.plat_phase) * 0.06)
+                        let spin_q = Mist.quat_from_axis_angle(Mist.vec3(0.0, 1.0, 0.0), spin_rad)
+                        let spun = Transform { pos: btr.pos, rot: spin_q, scale: btr.scale }
+                        _ = Mist.set_transform(inout world, bid, spun)
+                    }
+                }
+                err(_) => {
+                }
+            }
+        }
+        err(_) => {
+        }
+    }
+}
+
+fn courier_step_showcase(app: inout CourierGame, world: inout World, input: read TickInput) -> Unit {
+    let dt = FIXED_DT
+    let tick = Mist.world_tick(read world)
+    app.plat_phase = app.plat_phase +% 1
+    match list_new(PhysicsCollider, 12) {
+        err(_) => {
+        }
+        ok(cs0) => {
+            with var cols = cs0 {
+                push_static_sdf_collider(read app, read world, "island_start", 5, inout cols)
+                push_static_sdf_collider(read app, read world, "stone_arch_01", 2, inout cols)
+                push_static_sdf_collider(read app, read world, "stone_arch_02", 2, inout cols)
+                push_static_sdf_collider(read app, read world, "island_mid", 5, inout cols)
+                push_static_sdf_collider(read app, read world, "stone_arch_03", 2, inout cols)
+                push_static_sdf_collider(read app, read world, "island_goal", 5, inout cols)
+                match Mist.entity_id(app.plat_slot, app.plat_gen) {
+                    ok(plid) => {
+                        match Mist.get_transform(read world, plid) {
+                            ok(prev_pltr) => {
+                                let phase_rad = int_to_float(app.plat_phase) * 0.045
+                                let nx = Mist.canon_f64(app.plat_base_x + 1.8 * (1.0 - Math.cos(phase_rad)))
+                                let curr_pltr = Transform { pos: Mist.vec3(nx, prev_pltr.pos.y, prev_pltr.pos.z), rot: prev_pltr.rot, scale: prev_pltr.scale }
+                                _ = Mist.set_transform(inout world, plid, curr_pltr)
+                                match Mist.physics_atlas_find_group(read app.phys_atlas, 3, 0) {
+                                    ok(gd) => {
+                                        match Mist.physics_make_collider(plid, 3, 0, prev_pltr, curr_pltr, gd.local_aabb, true, true) {
+                                            ok(pc) => {
+                                                _ = list_push(inout cols, pc)
+                                            }
+                                            err(_) => {
+                                            }
+                                        }
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+                match Mist.entity_id(app.plat2_slot, app.plat2_gen) {
+                    ok(pl2id) => {
+                        match Mist.get_transform(read world, pl2id) {
+                            ok(prev_p2) => {
+                                let phase2 = int_to_float(app.plat_phase) * 0.045
+                                let nx2 = Mist.canon_f64(app.plat2_base_x + 1.7 * (1.0 - Math.cos(phase2)))
+                                let curr_p2 = Transform { pos: Mist.vec3(nx2, prev_p2.pos.y, prev_p2.pos.z), rot: prev_p2.rot, scale: prev_p2.scale }
+                                _ = Mist.set_transform(inout world, pl2id, curr_p2)
+                                match Mist.physics_atlas_find_group(read app.phys_atlas, 3, 0) {
+                                    ok(gd2) => {
+                                        match Mist.physics_make_collider(pl2id, 3, 0, prev_p2, curr_p2, gd2.local_aabb, true, true) {
+                                            ok(pc2) => {
+                                                _ = list_push(inout cols, pc2)
+                                            }
+                                            err(_) => {
+                                            }
+                                        }
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+                if not app.failed {
+                    let mx = int_to_float(input.move_x_q) * 0.001
+                    let mz = int_to_float(input.move_z_q) * 0.001
+                    let vx = Mist.canon_f64(mx * 6.2)
+                    let vz = Mist.canon_f64(mz * 6.2)
+                    if float_abs(vx) > 0.1 or float_abs(vz) > 0.1 {
+                        if vx >= 0.0 {
+                            app.facing_yaw = 1.5707963267948966
+                        } else {
+                            app.facing_yaw = -1.5707963267948966
+                        }
+                    }
+                    let jump_pressed = (input.buttons & 1) != 0
+                    let prev_body = app.body
+                    let in_body = CharacterBody { pos: prev_body.pos, vel: Mist.vec3(vx, prev_body.vel.y, vz), radius: prev_body.radius, height: prev_body.height, grounded: prev_body.grounded, ground_normal: prev_body.ground_normal, coyote_ticks: prev_body.coyote_ticks, jump_grace_ticks: prev_body.jump_grace_ticks, has_support: prev_body.has_support, support_entity: prev_body.support_entity, support_group_id: prev_body.support_group_id, excess_motion: prev_body.excess_motion }
+                    match Mist.physics_step_character(in_body, read app.phys_atlas, read cols, dt, 24.0, PHYSICS_MAX_WALKABLE_COS, jump_pressed, 11.5, false) {
+                        ok(nb0) => {
+                            if jump_pressed and (prev_body.grounded or prev_body.coyote_ticks > 0) {
+                                app.score = app.score +% 5
+                            }
+                            var nb = nb0
+                            if nb.pos.y < -4.0 {
+                                app.failed = true
+                                nb = CharacterBody { pos: Mist.vec3(nb.pos.x, -4.0, nb.pos.z), vel: Mist.vec3_zero(), radius: nb.radius, height: nb.height, grounded: false, ground_normal: Mist.vec3(0.0, 1.0, 0.0), coyote_ticks: 0, jump_grace_ticks: 0, has_support: false, support_entity: nb.support_entity, support_group_id: 0, excess_motion: false }
+                            }
+                            app.body = nb
+                            app.grounded = nb.grounded
+                            let face_q = Mist.quat_from_axis_angle(Mist.vec3(0.0, 1.0, 0.0), app.facing_yaw)
+                            match Mist.entity_id(app.player_slot, app.player_gen) {
+                                ok(pid) => {
+                                    match Mist.get_transform(read world, pid) {
+                                        ok(ptr) => {
+                                            let next_tr = Transform { pos: nb.pos, rot: face_q, scale: ptr.scale }
+                                            _ = Mist.set_transform(inout world, pid, next_tr)
+                                            _ = Mist.set_velocity(inout world, pid, nb.vel)
+                                        }
+                                        err(_) => {
+                                        }
+                                    }
+                                }
+                                err(_) => {
+                                }
+                            }
+                            if app.arches_crossed == 0 and nb.grounded and nb.pos.x >= 2.1 and nb.pos.x <= 5.9 and nb.pos.y >= 3.3 {
+                                app.arches_crossed = 1
+                                app.score = app.score +% 25
+                            }
+                            if app.arches_crossed == 1 and nb.grounded and nb.pos.x >= 6.9 and nb.pos.x <= 10.7 and nb.pos.y >= 3.3 {
+                                app.arches_crossed = 2
+                                app.score = app.score +% 25
+                            }
+                            if app.arches_crossed == 2 and nb.grounded and nb.pos.x >= 22.7 and nb.pos.x <= 26.5 and nb.pos.y >= 3.7 {
+                                app.arches_crossed = 3
+                                app.score = app.score +% 25
+                            }
+                            if nb.grounded and nb.has_support and ((nb.support_entity.slot == app.plat_slot and nb.support_entity.gen == app.plat_gen) or (nb.support_entity.slot == app.plat2_slot and nb.support_entity.gen == app.plat2_gen)) {
+                                app.ridden_platform = true
+                            }
+                            check_and_animate_beacon(inout app, inout world, "beacon_01", 1, nb.pos)
+                            check_and_animate_beacon(inout app, inout world, "beacon_02", 2, nb.pos)
+                            check_and_animate_beacon(inout app, inout world, "beacon_03", 4, nb.pos)
+                            if app.beacons_lit >= app.beacons_total and app.beacons_total > 0 {
+                                app.won = true
+                            }
+                        }
+                        err(_) => {
+                        }
+                    }
+                }
+            } close list_free(take cols)
+        }
+    }
+    var next_e = Mist.canon_f64(app.player_energy - 0.05)
+    if next_e < 0.0 {
+        next_e = 0.0
+    }
+    app.player_energy = next_e
+    if not app.failed {
+        app.score = app.score +% 1
+    }
+    if unwrap_or(rem_checked(tick, 60), 1) == 0 and list_len(read app.trail) < 64 {
+        _ = list_push(inout app.trail, app.score)
+    }
+}
+
 pub fn courier_step(app: inout CourierGame, world: inout World, input: read TickInput) -> Unit {
+    if app.is_showcase {
+        courier_step_showcase(inout app, inout world, read input)
+        return ()
+    }
     if app.has_sdf_physics {
         courier_step_sdf_physics(inout app, inout world, read input)
         return ()
@@ -354,6 +597,18 @@ pub fn courier_visit_state(app: read CourierGame, v: inout StateVisitor) -> Unit
         Mist.visit_int(inout v, o, p, str_slice("support_gen"), app.body.support_entity.gen)
         Mist.visit_int(inout v, o, p, str_slice("support_group_id"), app.body.support_group_id)
     }
+    if app.is_showcase {
+        let sc = str_slice("showcase")
+        Mist.visit_bool(inout v, o, sc, str_slice("is_showcase"), app.is_showcase)
+        Mist.visit_int(inout v, o, sc, str_slice("beacons_total"), app.beacons_total)
+        Mist.visit_int(inout v, o, sc, str_slice("beacon_mask"), app.beacon_mask)
+        Mist.visit_bool(inout v, o, sc, str_slice("won"), app.won)
+        Mist.visit_bool(inout v, o, sc, str_slice("failed"), app.failed)
+        Mist.visit_int(inout v, o, sc, str_slice("plat2_slot"), app.plat2_slot)
+        Mist.visit_int(inout v, o, sc, str_slice("plat2_gen"), app.plat2_gen)
+        Mist.visit_f64(inout v, o, sc, str_slice("plat2_base_x"), app.plat2_base_x)
+        Mist.visit_f64(inout v, o, sc, str_slice("facing_yaw"), app.facing_yaw)
+    }
 }
 
 pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Result(Unit, MistError) {
@@ -389,6 +644,15 @@ pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Re
     app.plat_gen = 0
     app.plat_base_x = 0.0
     app.plat_phase = 0
+    app.is_showcase = false
+    app.beacons_total = 0
+    app.beacon_mask = 0
+    app.won = false
+    app.failed = false
+    app.plat2_slot = -1
+    app.plat2_gen = 0
+    app.plat2_base_x = 0.0
+    app.facing_yaw = 0.0
     if Mist.reader_remaining(read r) > 0 {
         let p = str_slice("physics")
         let has_p = try Mist.read_bool(inout r, o, p, str_slice("has_sdf_physics"))
@@ -411,8 +675,31 @@ pub fn courier_restore_state(app: inout CourierGame, r: inout StateReader) -> Re
         let sg = try Mist.read_int(inout r, o, p, str_slice("support_gen"))
         let sgid = try Mist.read_int(inout r, o, p, str_slice("support_group_id"))
         let se = try Mist.entity_id(ss, sg)
+        var need_isl = false
+        if Mist.reader_remaining(read r) > 0 {
+            let sc = str_slice("showcase")
+            let is_sc = try Mist.read_bool(inout r, o, sc, str_slice("is_showcase"))
+            let bt = try Mist.read_int(inout r, o, sc, str_slice("beacons_total"))
+            let bm = try Mist.read_int(inout r, o, sc, str_slice("beacon_mask"))
+            let wn = try Mist.read_bool(inout r, o, sc, str_slice("won"))
+            let fl = try Mist.read_bool(inout r, o, sc, str_slice("failed"))
+            let p2s = try Mist.read_int(inout r, o, sc, str_slice("plat2_slot"))
+            let p2g = try Mist.read_int(inout r, o, sc, str_slice("plat2_gen"))
+            let p2bx = try Mist.read_f64(inout r, o, sc, str_slice("plat2_base_x"))
+            let fy = try Mist.read_f64(inout r, o, sc, str_slice("facing_yaw"))
+            need_isl = is_sc
+            app.is_showcase = is_sc
+            app.beacons_total = bt
+            app.beacon_mask = bm
+            app.won = wn
+            app.failed = fl
+            app.plat2_slot = p2s
+            app.plat2_gen = p2g
+            app.plat2_base_x = p2bx
+            app.facing_yaw = fy
+        }
         if has_p {
-            try ensure_physics_atlas(inout app)
+            try ensure_physics_atlas(inout app, need_isl)
         }
         app.has_sdf_physics = has_p
         app.arches_crossed = ac
@@ -438,6 +725,9 @@ pub fn courier_build_model(app: read CourierGame, model_id: Int, out: inout SdfB
     }
     if model_id == 4 {
         return Props.build_beacon(inout out)
+    }
+    if model_id == 5 {
+        return Props.build_floating_island(inout out)
     }
     return err(MistError.ModelInvalid)
 }

@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "name": "courier_of_the_arches_v1",
+  "gravity": -24.0,
+  "rng_seed": 202605,
+  "camera": {
+    "projection": "perspective",
+    "pos": [0.0, 8.2, 13.5],
+    "look_at": [0.0, 4.2, 0.0],
+    "up": [0.0, 1.0, 0.0],
+    "fov_y_deg": 50.0,
+    "near": 0.1,
+    "far": 220.0,
+    "follow_player": true
+  },
+  "lights": [
+    {
+      "kind": "directional",
+      "dir": [-0.38, -1.0, -0.32],
+      "color": [1.0, 0.96, 0.89],
+      "intensity": 1.05
+    }
+  ],
+  "entities": [
+    {
+      "key": "island_start",
+      "model_id": 5,
+      "tag": 5,
+      "pos": [-1.5, 3.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "player",
+      "model_id": 1,
+      "tag": 1,
+      "pos": [-2.2, 3.02, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "stone_arch_01",
+      "model_id": 2,
+      "tag": 2,
+      "pos": [4.0, 0.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "beacon_01",
+      "model_id": 4,
+      "tag": 4,
+      "pos": [4.0, 4.7, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "stone_arch_02",
+      "model_id": 2,
+      "tag": 2,
+      "pos": [8.8, 0.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "platform_01",
+      "model_id": 3,
+      "tag": 3,
+      "pos": [12.3, 3.35, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "island_mid",
+      "model_id": 5,
+      "tag": 5,
+      "pos": [19.8, 3.6, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "beacon_02",
+      "model_id": 4,
+      "tag": 4,
+      "pos": [19.8, 3.95, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "stone_arch_03",
+      "model_id": 2,
+      "tag": 2,
+      "pos": [24.6, 0.4, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "platform_02",
+      "model_id": 3,
+      "tag": 3,
+      "pos": [28.0, 4.0, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "island_goal",
+      "model_id": 5,
+      "tag": 5,
+      "pos": [34.2, 4.2, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    },
+    {
+      "key": "beacon_03",
+      "model_id": 4,
+      "tag": 4,
+      "pos": [34.5, 4.55, 0.0],
+      "rot": [0.0, 0.0, 0.0, 1.0],
+      "scale": [1.0, 1.0, 1.0]
+    }
+  ]
+}
