@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+import fcntl
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tokenize
+import tomllib
+from typing import Dict, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+
+MIST_ROOT = pathlib.Path(__file__).resolve().parent.parent
+FORBIDDEN_AMBIENT_PRINTS = {"print_int", "print_float", "bytes_print", "slice_print"}
+FORBIDDEN_SIM_BUILTINS = {
+    "sim_is_active",
+    "sim_fault_fired",
+    "sim_dns_register",
+    "sim_net_partition",
+    "sim_net_heal",
+    "sim_yield",
+    "sim_crash_recover",
+}
+MIST_VERSION_RE = re.compile(r'pub\s+const\s+MIST_VERSION\s*:\s*Slice\(static\)\s*=\s*str_slice\("([^"]+)"\)')
+
+
+def eprint(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def find_rain_bin() -> str:
+    found = shutil.which("rain")
+    if found:
+        return found
+    cand = pathlib.Path.home() / ".local" / "bin" / "rain"
+    if cand.is_file():
+        return str(cand)
+    eprint("mist: 'rain' 0.11.0 executable not found on PATH")
+    raise SystemExit(1)
+
+
+def find_manifest_up(start: pathlib.Path) -> Optional[pathlib.Path]:
+    cur = start.resolve()
+    if cur.is_file():
+        cur = cur.parent
+    for cand in (cur, *cur.parents):
+        if (cand / "rain.toml").is_file():
+            return cand
+    return None
+
+
+def read_manifest(proj_dir: pathlib.Path) -> Dict[str, object]:
+    p = proj_dir / "rain.toml"
+    try:
+        return tomllib.loads(p.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        eprint(f"mist: invalid rain.toml at {p}: {exc}")
+        raise SystemExit(1)
+
+
+def project_src_dir(proj_dir: pathlib.Path) -> pathlib.Path:
+    meta = read_manifest(proj_dir)
+    pkg = meta.get("package", {})
+    rel = "src"
+    if isinstance(pkg, dict) and isinstance(pkg.get("src_dir"), str) and pkg["src_dir"]:
+        rel = pkg["src_dir"]
+    cand = (proj_dir / rel).resolve()
+    if not cand.is_relative_to(proj_dir.resolve()):
+        eprint(f"mist: src_dir escapes project root in {proj_dir / 'rain.toml'}")
+        raise SystemExit(1)
+    return cand
+
+
+def check_version_parity(mist_root: pathlib.Path) -> List[str]:
+    errs: List[str] = []
+    root_toml = mist_root / "rain.toml"
+    eng_toml = mist_root / "engine" / "rain.toml"
+    mist_rain = mist_root / "engine" / "src" / "mist.rain"
+    if not (root_toml.is_file() and eng_toml.is_file() and mist_rain.is_file()):
+        return errs
+    try:
+        r_ver = tomllib.loads(root_toml.read_text(encoding="utf-8")).get("package", {}).get("version")
+        e_ver = tomllib.loads(eng_toml.read_text(encoding="utf-8")).get("package", {}).get("version")
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return [f"version parity check failed: {exc}"]
+    m = MIST_VERSION_RE.search(mist_rain.read_text(encoding="utf-8"))
+    c_ver = m.group(1) if m else None
+    if not isinstance(r_ver, str) or not isinstance(e_ver, str) or c_ver is None:
+        errs.append("missing canonical version in rain.toml, engine/rain.toml, or engine/src/mist.rain")
+        return errs
+    if not (r_ver == e_ver == c_ver):
+        errs.append(f"version parity mismatch: root={r_ver!r} engine={e_ver!r} MIST_VERSION={c_ver!r}")
+    return errs
+
+
+def scan_python_file(path: pathlib.Path, allow_shebang: bool) -> List[str]:
+    errs: List[str] = []
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"{path}: read error: {exc}"]
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(raw).readline))
+    except (tokenize.TokenError, IndentationError) as exc:
+        return [f"{path}: python tokenize error: {exc}"]
+    for tok in toks:
+        if tok.type == tokenize.COMMENT:
+            is_allowed = (
+                allow_shebang
+                and tok.start == (1, 0)
+                and tok.string == "#!/usr/bin/env python3"
+            )
+            if not is_allowed:
+                errs.append(f"{path}:{tok.start[0]}:{tok.start[1] + 1}: forbidden Python comment")
+    return errs
+
+
+def scan_js_comments(path: pathlib.Path) -> List[str]:
+    text = path.read_text(encoding="utf-8")
+    errs: List[str] = []
+    i = 0
+    n = len(text)
+    line = 1
+    in_quote: Optional[str] = None
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            line += 1
+            if in_quote in ("'", '"'):
+                in_quote = None
+            i += 1
+            continue
+        if in_quote is not None:
+            if c == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    line += 1
+                i += 2
+                continue
+            if c == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if c in ("'", '"', "`"):
+            in_quote = c
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] in ("/", "*"):
+            errs.append(f"{path}:{line}: forbidden JS comment")
+            return errs
+        i += 1
+    return errs
+
+
+def scan_css_comments(path: pathlib.Path) -> List[str]:
+    text = path.read_text(encoding="utf-8")
+    errs: List[str] = []
+    i = 0
+    n = len(text)
+    line = 1
+    in_quote: Optional[str] = None
+    in_url = False
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if in_quote is not None:
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if in_url:
+            if c in ("'", '"'):
+                in_quote = c
+            elif c == ")":
+                in_url = False
+            i += 1
+            continue
+        if c in ("'", '"'):
+            in_quote = c
+            i += 1
+            continue
+        if text[i : i + 4].lower() == "url(":
+            in_url = True
+            i += 4
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            errs.append(f"{path}:{line}: forbidden CSS comment")
+            return errs
+        i += 1
+    return errs
+
+
+def scan_html_comments(path: pathlib.Path) -> List[str]:
+    text = path.read_text(encoding="utf-8")
+    idx = text.find("<!--")
+    if idx >= 0:
+        line = text.count("\n", 0, idx) + 1
+        return [f"{path}:{line}: forbidden HTML comment"]
+    return []
+
+
+def scan_repo_non_rain_comments(mist_root: pathlib.Path, proj_dir: pathlib.Path) -> List[str]:
+    errs: List[str] = []
+    bin_dir = mist_root / "bin"
+    if bin_dir.is_dir():
+        for p in sorted(bin_dir.rglob("*")):
+            if not p.is_file() or p.is_symlink():
+                continue
+            if p.name == "mist" or p.suffix == ".py":
+                allow_sb = p.name == "mist" and os.access(p, os.X_OK)
+                errs.extend(scan_python_file(p, allow_shebang=allow_sb))
+    web_dirs = [mist_root / "engine" / "web"]
+    proj_web = proj_dir / "web"
+    if proj_web.is_dir() and proj_web.resolve() not in {d.resolve() for d in web_dirs if d.exists()}:
+        web_dirs.append(proj_web)
+    for wdir in web_dirs:
+        if not wdir.is_dir():
+            continue
+        for p in sorted(wdir.rglob("*")):
+            if not p.is_file() or p.is_symlink():
+                continue
+            if p.suffix == ".js":
+                errs.extend(scan_js_comments(p))
+            elif p.suffix == ".css":
+                errs.extend(scan_css_comments(p))
+            elif p.suffix in (".html", ".htm"):
+                errs.extend(scan_html_comments(p))
+    return errs
+
+
+def tokenize_rain_for_lint(text: str) -> Tuple[List[Tuple[str, str, int]], List[str]]:
+    tokens: List[Tuple[str, str, int]] = []
+    errs: List[str] = []
+    i = 0
+    n = len(text)
+    line = 1
+    while i < n:
+        c = text[i]
+        if c in (" ", "\t", "\r"):
+            i += 1
+            continue
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            errs.append(f"line {line}: forbidden '//' comment")
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            errs.append(f"line {line}: forbidden '/*' comment")
+            i += 2
+            continue
+        if c == "#":
+            errs.append(f"line {line}: forbidden '#' comment")
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\n":
+                    line += 1
+                    j += 1
+                    break
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            tokens.append(("STR", text[i:j], line))
+            i = j
+            continue
+        if c == "'":
+            j = i + 1
+            if j < n and text[j] == "\\" and j + 1 < n:
+                j += 2
+            elif j < n and text[j] != "\n":
+                j += 1
+            if j < n and text[j] == "'":
+                j += 1
+            tokens.append(("CHAR", text[i:j], line))
+            i = j
+            continue
+        if c.isalpha() or c == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("IDENT", text[i:j], line))
+            i = j
+            continue
+        if c.isdigit():
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] in (".", "_")):
+                j += 1
+            tokens.append(("NUM", text[i:j], line))
+            i = j
+            continue
+        tokens.append(("SYM", c, line))
+        i += 1
+    return tokens, errs
+
+
+def scan_rain_file(path: pathlib.Path) -> List[str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"{path}: read error: {exc}"]
+    tokens, errs = tokenize_rain_for_lint(text)
+    out = [f"{path}: {e}" for e in errs]
+    brace_depth = 0
+    in_test_block = False
+    test_entry_depth = 0
+    pending_test_header = False
+    count = len(tokens)
+    for idx, (kind, val, line) in enumerate(tokens):
+        if kind == "IDENT" and val == "test" and brace_depth == 0:
+            if idx + 1 < count and tokens[idx + 1][0] == "STR":
+                pending_test_header = True
+        elif kind == "SYM" and val == "{":
+            brace_depth += 1
+            if pending_test_header:
+                in_test_block = True
+                test_entry_depth = brace_depth
+                pending_test_header = False
+        elif kind == "SYM" and val == "}":
+            if in_test_block and brace_depth == test_entry_depth:
+                in_test_block = False
+            if brace_depth > 0:
+                brace_depth -= 1
+        if kind == "IDENT" and idx + 1 < count and tokens[idx + 1] == ("SYM", "(", tokens[idx + 1][2]):
+            prev_val = tokens[idx - 1][1] if idx > 0 else ""
+            if prev_val not in (".", "fn"):
+                if val in FORBIDDEN_AMBIENT_PRINTS:
+                    out.append(f"{path}:{line}: forbidden ambient print builtin '{val}(...)'")
+                if val in FORBIDDEN_SIM_BUILTINS and not in_test_block:
+                    out.append(f"{path}:{line}: forbidden simulation builtin '{val}(...)' outside test block")
+    return out
+
+
+def collect_rain_files(proj_dir: pathlib.Path) -> List[pathlib.Path]:
+    src_dir = project_src_dir(proj_dir)
+    files: List[pathlib.Path] = []
+    if src_dir.is_dir():
+        files.extend(p for p in sorted(src_dir.rglob("*.rain")) if p.is_file() and not p.is_symlink())
+    meta = read_manifest(proj_dir)
+    deps = meta.get("dependencies", {})
+    if isinstance(deps, dict):
+        for val in deps.values():
+            rel = val["path"] if isinstance(val, dict) and set(val) == {"path"} and isinstance(val["path"], str) else (val if isinstance(val, str) else None)
+            if rel:
+                dep_dir = (proj_dir / rel).resolve()
+                if (dep_dir / "rain.toml").is_file():
+                    dep_src = project_src_dir(dep_dir)
+                    if dep_src.is_dir():
+                        for p in sorted(dep_src.rglob("*.rain")):
+                            if p.is_file() and not p.is_symlink() and p not in files:
+                                files.append(p)
+    return files
+
+
+def scan_project_rain_files(proj_dir: pathlib.Path) -> List[str]:
+    errs: List[str] = []
+    for p in collect_rain_files(proj_dir):
+        errs.extend(scan_rain_file(p))
+    return errs
+
+
+def has_local_path_deps(proj_dir: pathlib.Path) -> bool:
+    meta = read_manifest(proj_dir)
+    deps = meta.get("dependencies", {})
+    if not isinstance(deps, dict):
+        return False
+    for val in deps.values():
+        if isinstance(val, str) and val:
+            return True
+        if isinstance(val, dict) and set(val) == {"path"} and isinstance(val["path"], str):
+            return True
+    return False
+
+
+def refresh_local_lockfile(rain_bin: str, proj_dir: pathlib.Path) -> None:
+    if not has_local_path_deps(proj_dir):
+        return
+    res = subprocess.run(
+        [rain_bin, "lock", str(proj_dir)],
+        cwd=str(proj_dir),
+        text=True,
+        capture_output=True,
+    )
+    if res.returncode != 0:
+        if res.stdout:
+            sys.stderr.write(res.stdout)
+        if res.stderr:
+            sys.stderr.write(res.stderr)
+        raise SystemExit(res.returncode)
+
+
+def resolve_entry_file(proj_dir: pathlib.Path) -> Tuple[pathlib.Path, bool]:
+    src_dir = project_src_dir(proj_dir)
+    main_p = src_dir / "main.rain"
+    if main_p.is_file():
+        return main_p, False
+    mist_p = src_dir / "mist.rain"
+    if mist_p.is_file():
+        return mist_p, True
+    eprint(f"mist: neither {main_p} nor {mist_p} found")
+    raise SystemExit(1)
+
+
+def build_consumer_binary(rain_bin: str, proj_dir: pathlib.Path, entry: pathlib.Path) -> pathlib.Path:
+    res = subprocess.run(
+        [rain_bin, "build", "--forbid-comments", str(entry)],
+        cwd=str(proj_dir),
+        text=True,
+        capture_output=True,
+    )
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+    if res.returncode != 0:
+        if res.stdout:
+            sys.stderr.write(res.stdout)
+        raise SystemExit(res.returncode)
+    for line in reversed(res.stdout.splitlines()):
+        if line.startswith("BUILT "):
+            cand = pathlib.Path(line[len("BUILT ") :].strip())
+            if cand.is_file():
+                return cand
+    eprint(f"mist: unexpected rain build output: {res.stdout.strip()}")
+    raise SystemExit(1)
+
+
+def run_check_cmd(rain_bin: str, proj_dir: pathlib.Path, as_json: bool) -> int:
+    errors: List[str] = []
+    errors.extend(check_version_parity(MIST_ROOT))
+    errors.extend(scan_repo_non_rain_comments(MIST_ROOT, proj_dir))
+    errors.extend(scan_project_rain_files(proj_dir))
+    if errors:
+        for err in errors:
+            eprint(f"mist check: {err}")
+        if as_json:
+            print(json.dumps({"ok": False, "errors": errors}))
+        return 1
+    refresh_local_lockfile(rain_bin, proj_dir)
+    entry, is_lib = resolve_entry_file(proj_dir)
+    fmt_res = subprocess.run(
+        [rain_bin, "format", "--check", "--forbid-comments"],
+        cwd=str(proj_dir),
+        text=True,
+        capture_output=True,
+    )
+    if fmt_res.returncode != 0:
+        if fmt_res.stdout:
+            sys.stderr.write(fmt_res.stdout)
+        if fmt_res.stderr:
+            sys.stderr.write(fmt_res.stderr)
+        return fmt_res.returncode
+    chk_res = subprocess.run(
+        [rain_bin, "check", "--forbid-comments", str(entry)],
+        cwd=str(proj_dir),
+        text=True,
+        capture_output=True,
+    )
+    if chk_res.returncode != 0:
+        if chk_res.stdout:
+            sys.stderr.write(chk_res.stdout)
+        if chk_res.stderr:
+            sys.stderr.write(chk_res.stderr)
+        return chk_res.returncode
+    tst_res = subprocess.run(
+        [rain_bin, "test", "--sanitize"],
+        cwd=str(proj_dir),
+        text=True,
+        capture_output=True,
+    )
+    if tst_res.returncode != 0:
+        if tst_res.stdout:
+            sys.stderr.write(tst_res.stdout)
+        if tst_res.stderr:
+            sys.stderr.write(tst_res.stderr)
+        return tst_res.returncode
+    if not is_lib:
+        bin_path = build_consumer_binary(rain_bin, proj_dir, entry)
+        ca_res = subprocess.run(
+            [str(bin_path), "check-assets", "--json"],
+            cwd=str(proj_dir),
+            text=True,
+            capture_output=True,
+        )
+        if ca_res.stderr:
+            sys.stderr.write(ca_res.stderr)
+        if ca_res.returncode != 0:
+            if ca_res.stdout:
+                sys.stderr.write(ca_res.stdout)
+            return ca_res.returncode
+    if as_json:
+        print(json.dumps({"ok": True, "project": str(proj_dir), "library_only": is_lib}))
+    else:
+        print(f"OK mist check ({proj_dir})")
+    return 0
+
+
+def is_writable_invocation(cmd: str, rest: List[str]) -> bool:
+    if cmd in ("play", "mcp"):
+        return True
+    if cmd == "pins" and rest and rest[0] in ("resolve", "create", "delete"):
+        return True
+    if cmd == "step":
+        for tok in rest:
+            if tok in ("--save-snap", "--record-tape") or tok.startswith("--save-snap=") or tok.startswith("--record-tape="):
+                return True
+    return False
+
+
+def acquire_project_lock(proj_dir: pathlib.Path) -> int:
+    mist_dir = proj_dir / ".mist"
+    mist_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(mist_dir, 0o700)
+    lock_path = mist_dir / "project.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    os.fchmod(fd, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        eprint(f"mist: busy (project lock held at {lock_path})")
+        raise SystemExit(3)
+    os.set_inheritable(fd, True)
+    return fd
+
+
+def resolve_project_for_cmd(cmd: str, rest: List[str], explicit_project: Optional[str]) -> Tuple[pathlib.Path, List[str]]:
+    if explicit_project:
+        cand = pathlib.Path(explicit_project).resolve()
+        found = find_manifest_up(cand)
+        if found is None:
+            eprint(f"mist: no rain.toml found near {cand}")
+            raise SystemExit(1)
+        return found, rest
+    if cmd in ("check", "test") and rest and not rest[0].startswith("-"):
+        cand = pathlib.Path(rest[0])
+        if cand.is_dir() and (cand / "rain.toml").is_file():
+            return cand.resolve(), rest[1:]
+        if cand.exists():
+            found = find_manifest_up(cand)
+            if found is not None:
+                rel_arg = str(cand.resolve().relative_to(found)) if cand.resolve().is_relative_to(found) else str(cand.resolve())
+                return found, [rel_arg, *rest[1:]]
+    cwd_found = find_manifest_up(pathlib.Path.cwd())
+    if cwd_found is not None:
+        return cwd_found, rest
+    eprint("mist: no rain.toml found in current or parent directories")
+    raise SystemExit(1)
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    explicit_project: Optional[str] = None
+    web_dir: pathlib.Path = MIST_ROOT / "engine" / "web"
+    filtered: List[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--project" and i + 1 < len(argv):
+            explicit_project = argv[i + 1]
+            i += 2
+        elif tok.startswith("--project="):
+            explicit_project = tok[len("--project=") :]
+            i += 1
+        elif tok == "--web-dir" and i + 1 < len(argv):
+            web_dir = pathlib.Path(argv[i + 1]).resolve()
+            i += 2
+        elif tok.startswith("--web-dir="):
+            web_dir = pathlib.Path(tok[len("--web-dir=") :]).resolve()
+            i += 1
+        else:
+            filtered.append(tok)
+            i += 1
+    if not filtered:
+        eprint("usage: mist [--project DIR] [--web-dir DIR] <check|version|step|inspect|test|play|mcp|model|shot|pins> [ARGS...]")
+        return 2
+    cmd = filtered[0]
+    rest = filtered[1:]
+    rain_bin = find_rain_bin()
+    proj_dir, forwarded_rest = resolve_project_for_cmd(cmd, rest, explicit_project)
+    if cmd == "check":
+        as_json = "--json" in forwarded_rest
+        return run_check_cmd(rain_bin, proj_dir, as_json)
+    if cmd == "mcp":
+        lint_errs = scan_project_rain_files(proj_dir)
+        if lint_errs:
+            for err in lint_errs:
+                eprint(f"mist mcp: {err}")
+            return 1
+    refresh_local_lockfile(rain_bin, proj_dir)
+    entry, is_lib = resolve_entry_file(proj_dir)
+    if is_lib:
+        eprint(f"mist: '{cmd}' requires a consumer game with src/main.rain (found library-only {proj_dir})")
+        return 2
+    bin_path = build_consumer_binary(rain_bin, proj_dir, entry)
+    build_id = hashlib.sha256(bin_path.read_bytes()).hexdigest()
+    os.environ["MIST_WEB_DIR"] = str(web_dir)
+    os.environ["MIST_PROJECT_ROOT"] = str(proj_dir)
+    os.environ["MIST_BUILD_ID"] = build_id
+    if is_writable_invocation(cmd, forwarded_rest):
+        lock_fd = acquire_project_lock(proj_dir)
+        os.environ["MIST_LOCK_HELD"] = "1"
+        os.environ["MIST_LOCK_FD"] = str(lock_fd)
+        os.umask(0o077)
+    else:
+        os.environ.pop("MIST_LOCK_HELD", None)
+        os.environ.pop("MIST_LOCK_FD", None)
+    os.chdir(proj_dir)
+    exec_args = [str(bin_path), cmd, *forwarded_rest]
+    os.execv(str(bin_path), exec_args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
