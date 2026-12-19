@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Mist Studio Player</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app" class="studio-shell">
+    <canvas id="viewport" class="viewport-canvas" aria-label="Mist 3D Viewport"></canvas>
+    <div id="pin-overlay" class="pin-overlay" aria-hidden="true"></div>
+
+    <header class="hud-bar">
+      <div class="hud-left">
+        <span class="brand-mark">MIST</span>
+        <span class="divider"></span>
+        <span id="scene-name" class="scene-name">Loading scene</span>
+        <span id="conn-pill" class="status-pill status-connecting">
+          <span class="status-dot"></span>
+          <span id="conn-label">Connecting</span>
+        </span>
+      </div>
+      <div class="hud-center">
+        <div class="metric">
+          <span class="metric-label">TICK</span>
+          <span id="tick-val" class="metric-value">0</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">DIGEST</span>
+          <span id="digest-val" class="metric-value">00000000</span>
+        </div>
+        <div class="metric metric-mode">
+          <span class="metric-label">MODE</span>
+          <span id="mode-val" class="metric-value">Live</span>
+        </div>
+      </div>
+      <div class="hud-right">
+        <button id="btn-pin-mode" class="btn btn-secondary" type="button" aria-pressed="false">Drop Pin</button>
+        <button id="btn-drawer" class="btn btn-secondary" type="button" aria-expanded="false">
+          Pins <span id="pin-count-badge" class="count-badge">0</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="pin-mode-banner" class="pin-banner hidden" role="status">
+      Click any surface in the viewport to inspect its SDF part and attach a Review Pin.
+      <button id="btn-cancel-pin-mode" class="btn-link" type="button">Done</button>
+    </div>
+
+    <div id="touch-controls" class="touch-controls" aria-label="Touch Controls">
+      <div class="touch-dpad">
+        <button class="touch-btn" data-key="up" type="button" aria-label="Move Forward">&#8593;</button>
+        <div class="touch-dpad-row">
+          <button class="touch-btn" data-key="left" type="button" aria-label="Move Left">&#8592;</button>
+          <button class="touch-btn" data-key="down" type="button" aria-label="Move Back">&#8595;</button>
+          <button class="touch-btn" data-key="right" type="button" aria-label="Move Right">&#8594;</button>
+        </div>
+      </div>
+      <button class="touch-btn touch-jump" data-key="jump" type="button" aria-label="Jump">Jump</button>
+    </div>
+
+    <section class="playback-dock" aria-label="Playback Controls">
+      <div class="playback-buttons">
+        <button id="btn-play-pause" class="btn btn-primary" type="button">Pause</button>
+        <button id="btn-step" class="btn btn-secondary" type="button" title="Advance 1 tick">+1</button>
+        <button id="btn-reset" class="btn btn-secondary" type="button" title="Reset to tick 0">Reset</button>
+      </div>
+      <div class="scrubber-wrap">
+        <input id="timeline-scrubber" class="scrubber" type="range" min="0" max="0" value="0" aria-label="Replay Timeline">
+        <div class="scrubber-meta">
+          <span id="scrubber-cur">0</span>
+          <span class="scrubber-sep">/</span>
+          <span id="scrubber-max">0</span>
+        </div>
+      </div>
+      <div class="kbd-hint">WASD / Arrows &middot; Space Jump &middot; P Pause</div>
+    </section>
+
+    <aside id="pin-drawer" class="pin-drawer hidden" aria-label="Review Pins">
+      <div class="drawer-header">
+        <div>
+          <h2 class="drawer-title">Review Pins</h2>
+          <p id="manifest-meta" class="drawer-subtitle">Revision 0</p>
+        </div>
+        <button id="btn-close-drawer" class="btn-icon" type="button" aria-label="Close drawer">&times;</button>
+      </div>
+
+      <div id="pin-composer" class="composer-card hidden">
+        <div class="composer-head">
+          <span class="composer-tag" id="pick-mode-tag">scene</span>
+          <span class="composer-tick" id="pick-tick-label">tick 0</span>
+        </div>
+        <dl class="pick-summary">
+          <div class="pick-row">
+            <dt>Entity</dt>
+            <dd id="pick-entity" class="mono">—</dd>
+          </div>
+          <div class="pick-row">
+            <dt>Part</dt>
+            <dd id="pick-part" class="mono">—</dd>
+          </div>
+          <div class="pick-row" id="pick-seam-row">
+            <dt>Seam</dt>
+            <dd id="pick-seam" class="mono">—</dd>
+          </div>
+          <div class="pick-row">
+            <dt>World</dt>
+            <dd id="pick-world" class="mono">—</dd>
+          </div>
+        </dl>
+        <label class="field-label" for="pin-note-input">Review note</label>
+        <textarea id="pin-note-input" class="note-input" rows="3" placeholder="Describe the geometry, spacing, or gameplay issue at this tick..."></textarea>
+        <div id="composer-error" class="inline-error hidden"></div>
+        <div class="composer-actions">
+          <button id="btn-cancel-compose" class="btn btn-secondary" type="button">Cancel</button>
+          <button id="btn-submit-pin" class="btn btn-primary" type="button">Create Pin</button>
+        </div>
+      </div>
+
+      <div class="filter-tabs" role="tablist">
+        <button class="tab-btn active" data-filter="all" type="button" role="tab">All</button>
+        <button class="tab-btn" data-filter="open" type="button" role="tab">Open</button>
+        <button class="tab-btn" data-filter="resolved" type="button" role="tab">Resolved</button>
+      </div>
+
+      <div id="pin-list" class="pin-list"></div>
+    </aside>
+
+    <div id="auth-error-modal" class="auth-overlay hidden" role="alertdialog" aria-modal="true">
+      <div class="auth-card">
+        <h2>Session authentication required</h2>
+        <p id="auth-error-text">Open the launch URL printed by mist play (including the #token fragment) to establish a local browser session.</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/renderer.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
