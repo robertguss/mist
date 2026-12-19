@@ -1139,6 +1139,355 @@ fn find_mesh_blob_by_sha(hub_c: Cown(PlayHub), sha: read Bytes) -> Bytes {
     }
 }
 
+fn handle_ws_upgrade_req[r](s: read TcpStream, headers_block: Slice(r), cfg: read ServerConfig) -> Bool with Net {
+    let ac = check_browser_auth(headers_block, read cfg, true)
+    if ac != 200 {
+        send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+        return false
+    }
+    var ws_ok = false
+    var ws_key_b: Bytes = ""
+    match Http.header_get(headers_block, str_slice("Upgrade")) {
+        ok(upg) => {
+            if Ws.slice_eq_ascii_ci(upg, str_slice("websocket")) {
+                match Http.header_get(headers_block, str_slice("Connection")) {
+                    ok(conn) => {
+                        if Ws.header_contains_token_ci(conn, str_slice("upgrade")) {
+                            match Http.header_get(headers_block, str_slice("Sec-WebSocket-Version")) {
+                                ok(ver) => {
+                                    if slice_eq(ver, str_slice("13")) {
+                                        match Http.header_get(headers_block, str_slice("Sec-WebSocket-Key")) {
+                                            ok(wk) => {
+                                                if slice_len(wk) > 0 {
+                                                    match Ws.compute_accept_key(wk) {
+                                                        ok(ak) => {
+                                                            ws_key_b = ak
+                                                            ws_ok = true
+                                                        }
+                                                        err(_) => {
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            err(_) => {
+                                            }
+                                        }
+                                    }
+                                }
+                                err(_) => {
+                                }
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+            }
+        }
+        err(_) => {
+        }
+    }
+    if not ws_ok {
+        send_json_status(read s, 400, "{\"ok\":false,\"error\":\"bad_websocket_upgrade\"}")
+        return false
+    }
+    match buf_new(256) {
+        err(_) => {
+            return false
+        }
+        ok(hs0) => {
+            with var hs = hs0 {
+                if is_ok(Ws.write_handshake_101(inout hs, read ws_key_b)) and is_ok(tcp_send_buf(read s, read hs)) {
+                    return true
+                }
+            } close buf_free(take hs)
+        }
+    }
+    return false
+}
+
+fn handle_control_post[r](s: read TcpStream, path_sl: Slice(r), headers_block: Slice(r), body_bytes: read Bytes, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Unit with Net, Files, Clock {
+    let cac = check_control_auth(headers_block, read cfg)
+    if cac != 200 {
+        send_json_status(read s, 401, "{\"ok\":false,\"error\":\"control_unauthorized\"}")
+        return ()
+    }
+    if slice_eq(path_sl, str_slice("/api/control/shutdown")) {
+        when (inout hub_c) {
+            hub_c.running = false
+        }
+        send_json_status(read s, 200, "{\"ok\":true}")
+        return ()
+    }
+    if slice_eq(path_sl, str_slice("/api/control/pins/list")) {
+        let st_filter = extract_json_str_field(read body_bytes, "status", "all")
+        match Pins.load_manifest_file() {
+            err(_) => {
+                send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
+            }
+            ok(m0) => {
+                with m = m0 {
+                    match Pins.encode_pin_list_response_json(read m, read st_filter) {
+                        ok(js) => {
+                            send_json_status(read s, 200, read js)
+                        }
+                        err(_) => {
+                            send_json_status(read s, 500, "{\"ok\":false,\"error\":\"encode_failed\"}")
+                        }
+                    }
+                } close Pins.free_manifest(take m)
+            }
+        }
+        return ()
+    }
+    if slice_eq(path_sl, str_slice("/api/control/pins/show")) {
+        let want_id = extract_json_str_field(read body_bytes, "id", "")
+        match Pins.load_manifest_file() {
+            err(_) => {
+                send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
+            }
+            ok(m0) => {
+                with m = m0 {
+                    match Pins.encode_pin_show_response_json(read m, read want_id) {
+                        ok(js) => {
+                            send_json_status(read s, 200, read js)
+                        }
+                        err(_) => {
+                            send_json_status(read s, 404, "{\"ok\":false,\"error\":\"pin_not_found\"}")
+                        }
+                    }
+                } close Pins.free_manifest(take m)
+            }
+        }
+        return ()
+    }
+    if slice_eq(path_sl, str_slice("/api/control/pins/resolve")) {
+        let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PIN_RESOLVE, read body_bytes)
+        send_json_status(read s, mr.status, read mr.body)
+        return ()
+    }
+    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+}
+
+fn handle_http_dispatch(s: read TcpStream, rx: read ByteBuf, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Bool with Net, Files, Clock {
+    match buf_slice(read rx, 0, buf_len(read rx)) {
+        err(_) => {
+            return false
+        }
+        ok(rsl) => {
+            match Http.parse_request(rsl) {
+                err(_) => {
+                    return false
+                }
+                ok(rv) => {
+                    let path_sl = strip_query(rv.target)
+                    var body_bytes: Bytes = ""
+                    if rv.is_chunked {
+                        match slice_sub_checked(rsl, rv.body_offset, rv.total_len -% rv.body_offset) {
+                            ok(csl) => {
+                                match buf_new(1024) {
+                                    ok(db0) => {
+                                        with var db = db0 {
+                                            if is_ok(Http.decode_chunked(csl, inout db)) {
+                                                match buf_slice(read db, 0, buf_len(read db)) {
+                                                    ok(dsl) => {
+                                                        body_bytes = unwrap_or(bytes_from_slice(dsl), "")
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                            }
+                                        } close buf_free(take db)
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    } else if rv.content_length > 0 {
+                        match slice_sub_checked(rsl, rv.body_offset, rv.content_length) {
+                            ok(bsl) => {
+                                body_bytes = unwrap_or(bytes_from_slice(bsl), "")
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    let is_get = slice_eq(rv.method, str_slice("GET"))
+                    let is_head = slice_eq(rv.method, str_slice("HEAD"))
+                    let is_post = slice_eq(rv.method, str_slice("POST"))
+                    if is_post and slice_eq(path_sl, str_slice("/api/session")) {
+                        handle_session_post(read s, rv.headers_block, read body_bytes, read cfg)
+                        return false
+                    }
+                    if is_get and slice_eq(path_sl, str_slice("/ws")) {
+                        return handle_ws_upgrade_req(read s, rv.headers_block, read cfg)
+                    }
+                    if is_post and Str.starts_with(path_sl, str_slice("/api/control/")) {
+                        handle_control_post(read s, path_sl, rv.headers_block, read body_bytes, hub_c, read cfg)
+                        return false
+                    }
+                    if (is_get or is_head) and slice_eq(path_sl, str_slice("/api/state")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else {
+                            let st_js = encode_hub_state_json(hub_c, read cfg)
+                            send_json_status(read s, 200, read st_js)
+                        }
+                        return false
+                    }
+                    if (is_get or is_head) and Str.starts_with(path_sl, str_slice("/api/meshes/")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else {
+                            let sha_len = slice_len(path_sl) -% 12
+                            match slice_sub_checked(path_sl, 12, sha_len) {
+                                err(_) => {
+                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                }
+                                ok(shasl) => {
+                                    let sha_b = unwrap_or(bytes_from_slice(shasl), "")
+                                    let blob = find_mesh_blob_by_sha(hub_c, read sha_b)
+                                    if bytes_len(read blob) == 0 {
+                                        send_json_status(read s, 404, "{\"ok\":false,\"error\":\"mesh_not_found\"}")
+                                    } else {
+                                        send_binary_chunked_len(read s, 200, "application/octet-stream", "public, max-age=31536000, immutable", read blob, is_head)
+                                    }
+                                }
+                            }
+                        }
+                        return false
+                    }
+                    if (is_get or is_head) and slice_eq(path_sl, str_slice("/api/pins")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else {
+                            match Pins.load_manifest_file() {
+                                err(_) => {
+                                    send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
+                                }
+                                ok(m0) => {
+                                    with m = m0 {
+                                        match Pins.encode_pin_list_response_json(read m, "all") {
+                                            ok(js) => {
+                                                send_json_status(read s, 200, read js)
+                                            }
+                                            err(_) => {
+                                                send_json_status(read s, 500, "{\"ok\":false,\"error\":\"encode_failed\"}")
+                                            }
+                                        }
+                                    } close Pins.free_manifest(take m)
+                                }
+                            }
+                        }
+                        return false
+                    }
+                    if is_get and Str.starts_with(path_sl, str_slice("/api/pins/artifacts/")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else {
+                            let fn_len = slice_len(path_sl) -% 20
+                            match slice_sub_checked(path_sl, 20, fn_len) {
+                                err(_) => {
+                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                }
+                                ok(fnsl) => {
+                                    let fname = unwrap_or(bytes_from_slice(fnsl), "")
+                                    if not is_safe_single_filename(read fname) or not Str.ends_with(fnsl, str_slice(".png")) {
+                                        send_json_status(read s, 400, "{\"ok\":false,\"error\":\"invalid_artifact\"}")
+                                    } else {
+                                        match read_dir_file_capped(".mist/pins", read fname, MAX_STATIC_ASSET_BYTES) {
+                                            ok(png_b) => {
+                                                send_binary_chunked_len(read s, 200, "image/png", "no-store", read png_b, false)
+                                            }
+                                            err(_) => {
+                                                send_json_status(read s, 404, "{\"ok\":false,\"error\":\"artifact_not_found\"}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return false
+                    }
+                    if is_post and slice_eq(path_sl, str_slice("/api/play/control")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else {
+                            let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PLAY_CTRL, read body_bytes)
+                            send_json_status(read s, mr.status, read mr.body)
+                        }
+                        return false
+                    }
+                    if is_post and slice_eq(path_sl, str_slice("/api/pick")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else {
+                            let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PICK, read body_bytes)
+                            send_json_status(read s, mr.status, read mr.body)
+                        }
+                        return false
+                    }
+                    if is_post and slice_eq(path_sl, str_slice("/api/pins")) {
+                        let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                        if ac != 200 {
+                            send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                        } else if cfg.read_only {
+                            send_json_status(read s, 403, "{\"ok\":false,\"error\":\"read_only\"}")
+                        } else {
+                            let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PIN_CREATE, read body_bytes)
+                            send_json_status(read s, mr.status, read mr.body)
+                        }
+                        return false
+                    }
+                    if is_get {
+                        if not check_host_pinned(rv.headers_block, read cfg.expected_host) {
+                            send_json_status(read s, 403, "{\"ok\":false,\"error\":\"forbidden_host\"}")
+                        } else {
+                            var rel_name: Bytes = ""
+                            if slice_eq(path_sl, str_slice("/")) {
+                                rel_name = "index.html"
+                            } else if slice_len(path_sl) > 1 and unwrap_or(slice_byte_at(path_sl, 0), 0) == 47 {
+                                match slice_sub_checked(path_sl, 1, slice_len(path_sl) -% 1) {
+                                    ok(sub) => {
+                                        rel_name = unwrap_or(bytes_from_slice(sub), "")
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            if not is_safe_single_filename(read rel_name) {
+                                send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                            } else {
+                                match read_dir_file_capped(read cfg.web_dir_path, read rel_name, MAX_STATIC_ASSET_BYTES) {
+                                    ok(asset) => {
+                                        let mime = static_mime_for_rel(read rel_name)
+                                        send_binary_chunked_len(read s, 200, read mime, "no-store", read asset, false)
+                                    }
+                                    err(_) => {
+                                        send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                    }
+                                }
+                            }
+                        }
+                        return false
+                    }
+                    send_json_status(read s, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}")
+                    return false
+                }
+            }
+        }
+    }
+}
+
 fn handle_client_conn(stream: take TcpStream, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Unit with Net, Files, Clock {
     with s = stream {
         _ = tcp_set_timeout(read s, 2000)
@@ -1186,313 +1535,7 @@ fn handle_client_conn(stream: take TcpStream, hub_c: Cown(PlayHub), cfg: read Se
                         }
                     }
                     if parsed_ok {
-                        var is_ws_upgrade = false
-                        match buf_slice(read rx, 0, buf_len(read rx)) {
-                            err(_) => {
-                            }
-                            ok(rsl) => {
-                                match Http.parse_request(rsl) {
-                                    err(_) => {
-                                    }
-                                    ok(rv) => {
-                                        let path_sl = strip_query(rv.target)
-                                        var body_bytes: Bytes = ""
-                                        if rv.is_chunked {
-                                            match slice_sub_checked(rsl, rv.body_offset, rv.total_len -% rv.body_offset) {
-                                                ok(csl) => {
-                                                    match buf_new(1024) {
-                                                        ok(db0) => {
-                                                            with var db = db0 {
-                                                                if is_ok(Http.decode_chunked(csl, inout db)) {
-                                                                    match buf_slice(read db, 0, buf_len(read db)) {
-                                                                        ok(dsl) => {
-                                                                            body_bytes = unwrap_or(bytes_from_slice(dsl), "")
-                                                                        }
-                                                                        err(_) => {
-                                                                        }
-                                                                    }
-                                                                }
-                                                            } close buf_free(take db)
-                                                        }
-                                                        err(_) => {
-                                                        }
-                                                    }
-                                                }
-                                                err(_) => {
-                                                }
-                                            }
-                                        } else if rv.content_length > 0 {
-                                            match slice_sub_checked(rsl, rv.body_offset, rv.content_length) {
-                                                ok(bsl) => {
-                                                    body_bytes = unwrap_or(bytes_from_slice(bsl), "")
-                                                }
-                                                err(_) => {
-                                                }
-                                            }
-                                        }
-                                        let is_get = slice_eq(rv.method, str_slice("GET"))
-                                        let is_head = slice_eq(rv.method, str_slice("HEAD"))
-                                        let is_post = slice_eq(rv.method, str_slice("POST"))
-                                        if is_post and slice_eq(path_sl, str_slice("/api/session")) {
-                                            handle_session_post(read s, rv.headers_block, read body_bytes, read cfg)
-                                        } else if is_get and slice_eq(path_sl, str_slice("/ws")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                var ws_ok = false
-                                                var ws_key_b: Bytes = ""
-                                                match Http.header_get(rv.headers_block, str_slice("Upgrade")) {
-                                                    ok(upg) => {
-                                                        if Ws.slice_eq_ascii_ci(upg, str_slice("websocket")) {
-                                                            match Http.header_get(rv.headers_block, str_slice("Connection")) {
-                                                                ok(conn) => {
-                                                                    if Ws.header_contains_token_ci(conn, str_slice("upgrade")) {
-                                                                        match Http.header_get(rv.headers_block, str_slice("Sec-WebSocket-Version")) {
-                                                                            ok(ver) => {
-                                                                                if slice_eq(ver, str_slice("13")) {
-                                                                                    match Http.header_get(rv.headers_block, str_slice("Sec-WebSocket-Key")) {
-                                                                                        ok(wk) => {
-                                                                                            if slice_len(wk) > 0 {
-                                                                                                match Ws.compute_accept_key(wk) {
-                                                                                                    ok(ak) => {
-                                                                                                        ws_key_b = ak
-                                                                                                        ws_ok = true
-                                                                                                    }
-                                                                                                    err(_) => {
-                                                                                                    }
-                                                                                                }
-                                                                                            }
-                                                                                        }
-                                                                                        err(_) => {
-                                                                                        }
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                            err(_) => {
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                                err(_) => {
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    err(_) => {
-                                                    }
-                                                }
-                                                if not ws_ok {
-                                                    send_json_status(read s, 400, "{\"ok\":false,\"error\":\"bad_websocket_upgrade\"}")
-                                                } else {
-                                                    match buf_new(256) {
-                                                        err(_) => {
-                                                        }
-                                                        ok(hs0) => {
-                                                            with var hs = hs0 {
-                                                                if is_ok(Ws.write_handshake_101(inout hs, read ws_key_b)) and is_ok(tcp_send_buf(read s, read hs)) {
-                                                                    is_ws_upgrade = true
-                                                                }
-                                                            } close buf_free(take hs)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else if is_post and Str.starts_with(path_sl, str_slice("/api/control/")) {
-                                            let cac = check_control_auth(rv.headers_block, read cfg)
-                                            if cac != 200 {
-                                                send_json_status(read s, 401, "{\"ok\":false,\"error\":\"control_unauthorized\"}")
-                                            } else if slice_eq(path_sl, str_slice("/api/control/shutdown")) {
-                                                when (inout hub_c) {
-                                                    hub_c.running = false
-                                                }
-                                                send_json_status(read s, 200, "{\"ok\":true}")
-                                            } else if slice_eq(path_sl, str_slice("/api/control/pins/list")) {
-                                                let st_filter = extract_json_str_field(read body_bytes, "status", "all")
-                                                match Pins.load_manifest_file() {
-                                                    err(_) => {
-                                                        send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
-                                                    }
-                                                    ok(m0) => {
-                                                        with m = m0 {
-                                                            match Pins.encode_pin_list_response_json(read m, read st_filter) {
-                                                                ok(js) => {
-                                                                    send_json_status(read s, 200, read js)
-                                                                }
-                                                                err(_) => {
-                                                                    send_json_status(read s, 500, "{\"ok\":false,\"error\":\"encode_failed\"}")
-                                                                }
-                                                            }
-                                                        } close Pins.free_manifest(take m)
-                                                    }
-                                                }
-                                            } else if slice_eq(path_sl, str_slice("/api/control/pins/show")) {
-                                                let want_id = extract_json_str_field(read body_bytes, "id", "")
-                                                match Pins.load_manifest_file() {
-                                                    err(_) => {
-                                                        send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
-                                                    }
-                                                    ok(m0) => {
-                                                        with m = m0 {
-                                                            match Pins.encode_pin_show_response_json(read m, read want_id) {
-                                                                ok(js) => {
-                                                                    send_json_status(read s, 200, read js)
-                                                                }
-                                                                err(_) => {
-                                                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"pin_not_found\"}")
-                                                                }
-                                                            }
-                                                        } close Pins.free_manifest(take m)
-                                                    }
-                                                }
-                                            } else if slice_eq(path_sl, str_slice("/api/control/pins/resolve")) {
-                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PIN_RESOLVE, read body_bytes)
-                                                send_json_status(read s, mr.status, read mr.body)
-                                            } else {
-                                                send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
-                                            }
-                                        } else if (is_get or is_head) and slice_eq(path_sl, str_slice("/api/state")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                let st_js = encode_hub_state_json(hub_c, read cfg)
-                                                send_json_status(read s, 200, read st_js)
-                                            }
-                                        } else if (is_get or is_head) and Str.starts_with(path_sl, str_slice("/api/meshes/")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                let sha_len = slice_len(path_sl) -% 12
-                                                match slice_sub_checked(path_sl, 12, sha_len) {
-                                                    err(_) => {
-                                                        send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
-                                                    }
-                                                    ok(shasl) => {
-                                                        let sha_b = unwrap_or(bytes_from_slice(shasl), "")
-                                                        let blob = find_mesh_blob_by_sha(hub_c, read sha_b)
-                                                        if bytes_len(read blob) == 0 {
-                                                            send_json_status(read s, 404, "{\"ok\":false,\"error\":\"mesh_not_found\"}")
-                                                        } else {
-                                                            send_binary_chunked_len(read s, 200, "application/octet-stream", "public, max-age=31536000, immutable", read blob, is_head)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else if (is_get or is_head) and slice_eq(path_sl, str_slice("/api/pins")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                match Pins.load_manifest_file() {
-                                                    err(_) => {
-                                                        send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
-                                                    }
-                                                    ok(m0) => {
-                                                        with m = m0 {
-                                                            match Pins.encode_pin_list_response_json(read m, "all") {
-                                                                ok(js) => {
-                                                                    send_json_status(read s, 200, read js)
-                                                                }
-                                                                err(_) => {
-                                                                    send_json_status(read s, 500, "{\"ok\":false,\"error\":\"encode_failed\"}")
-                                                                }
-                                                            }
-                                                        } close Pins.free_manifest(take m)
-                                                    }
-                                                }
-                                            }
-                                        } else if is_get and Str.starts_with(path_sl, str_slice("/api/pins/artifacts/")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                let fn_len = slice_len(path_sl) -% 20
-                                                match slice_sub_checked(path_sl, 20, fn_len) {
-                                                    err(_) => {
-                                                        send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
-                                                    }
-                                                    ok(fnsl) => {
-                                                        let fname = unwrap_or(bytes_from_slice(fnsl), "")
-                                                        if not is_safe_single_filename(read fname) or not Str.ends_with(fnsl, str_slice(".png")) {
-                                                            send_json_status(read s, 400, "{\"ok\":false,\"error\":\"invalid_artifact\"}")
-                                                        } else {
-                                                            match read_dir_file_capped(".mist/pins", read fname, MAX_STATIC_ASSET_BYTES) {
-                                                                ok(png_b) => {
-                                                                    send_binary_chunked_len(read s, 200, "image/png", "no-store", read png_b, false)
-                                                                }
-                                                                err(_) => {
-                                                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"artifact_not_found\"}")
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else if is_post and slice_eq(path_sl, str_slice("/api/play/control")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PLAY_CTRL, read body_bytes)
-                                                send_json_status(read s, mr.status, read mr.body)
-                                            }
-                                        } else if is_post and slice_eq(path_sl, str_slice("/api/pick")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else {
-                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PICK, read body_bytes)
-                                                send_json_status(read s, mr.status, read mr.body)
-                                            }
-                                        } else if is_post and slice_eq(path_sl, str_slice("/api/pins")) {
-                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
-                                            if ac != 200 {
-                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
-                                            } else if cfg.read_only {
-                                                send_json_status(read s, 403, "{\"ok\":false,\"error\":\"read_only\"}")
-                                            } else {
-                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PIN_CREATE, read body_bytes)
-                                                send_json_status(read s, mr.status, read mr.body)
-                                            }
-                                        } else if is_get {
-                                            if not check_host_pinned(rv.headers_block, read cfg.expected_host) {
-                                                send_json_status(read s, 403, "{\"ok\":false,\"error\":\"forbidden_host\"}")
-                                            } else {
-                                                var rel_name: Bytes = ""
-                                                if slice_eq(path_sl, str_slice("/")) {
-                                                    rel_name = "index.html"
-                                                } else if slice_len(path_sl) > 1 and unwrap_or(slice_byte_at(path_sl, 0), 0) == 47 {
-                                                    match slice_sub_checked(path_sl, 1, slice_len(path_sl) -% 1) {
-                                                        ok(sub) => {
-                                                            rel_name = unwrap_or(bytes_from_slice(sub), "")
-                                                        }
-                                                        err(_) => {
-                                                        }
-                                                    }
-                                                }
-                                                if not is_safe_single_filename(read rel_name) {
-                                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
-                                                } else {
-                                                    match read_dir_file_capped(read cfg.web_dir_path, read rel_name, MAX_STATIC_ASSET_BYTES) {
-                                                        ok(asset) => {
-                                                            let mime = static_mime_for_rel(read rel_name)
-                                                            send_binary_chunked_len(read s, 200, read mime, "no-store", read asset, false)
-                                                        }
-                                                        err(_) => {
-                                                            send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            send_json_status(read s, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}")
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        let is_ws_upgrade = handle_http_dispatch(read s, read rx, hub_c, read cfg)
                         if is_ws_upgrade {
                             _ = buf_consume_front(inout rx, req_total)
                             run_ws_session(read s, hub_c, read cfg, read rx)
@@ -1509,7 +1552,13 @@ fn handle_client_conn(stream: take TcpStream, hub_c: Cown(PlayHub), cfg: read Se
     }
 }
 
-pub fn serve_play_loop(listener: read TcpListener, hub_c: Cown(PlayHub), cfg: ServerConfig) -> Unit with Net, Files, Clock {
+pub fn serve_play_loop_owned(listener_in: take TcpListener, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Unit with Net, Files, Clock {
+    with listener = listener_in {
+        serve_play_loop(read listener, hub_c, read cfg)
+    } close tcp_close_listener(take listener)
+}
+
+pub fn serve_play_loop(listener: read TcpListener, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Unit with Net, Files, Clock {
     scope {
         while true {
             let keep_going = when (read hub_c) {
@@ -1825,7 +1874,7 @@ test "server origin parser multi-line cookie auth and evented loopback security"
                                                             hub_c.scene_rev = final_m
                                                         }
                                                     }
-                                                    serve_play_loop(read listener, hub_c, cfg)
+                                                    serve_play_loop(read listener, hub_c, read cfg)
                                                 }
                                                 let final_score = when (read hub_c) {
                                                     yield hub_c.scene_rev
