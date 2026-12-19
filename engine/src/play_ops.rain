@@ -1,0 +1,991 @@
+module PlayOps
+
+import Geometry
+import Ecs
+import Scene
+import Sdf
+import Mesher
+import Picking
+import RenderPacket
+import Png
+import RenderCpu
+import Replay
+import Pins
+import Server
+import std.Crypto
+import std.Fmt
+import std.Json
+import std.Math
+import std.Str
+
+pub const PLAY_CTRL_PAUSE: Int = 1
+pub const PLAY_CTRL_RESUME: Int = 2
+pub const PLAY_CTRL_STEP: Int = 3
+pub const PLAY_CTRL_SEEK: Int = 4
+pub const PLAY_CTRL_RESET: Int = 5
+
+derive(Eq)
+pub enum PlayOpsError {
+    Oom,
+    InvalidJson,
+    InvalidArg,
+    Io,
+    RenderFailed
+}
+
+pub struct PlayModelMeta {
+    model_id: Int,
+    recipe_sha256: Bytes,
+    mesh_sha256: Bytes,
+    group_start: Int,
+    group_count: Int,
+    part_start: Int,
+    part_count: Int
+}
+
+pub value struct PlayGroupPose {
+    group_id: Int,
+    offset: Vec3,
+    rot: Quat
+}
+
+pub linear struct PlayModelCache {
+    atlas: MeshAtlas,
+    metas: List(PlayModelMeta),
+    groups: List(PlayGroupPose),
+    part_names: List(Bytes)
+}
+
+pub struct SnapEntry {
+    tick: Int,
+    snap_json: Bytes
+}
+
+pub linear struct PlayHistory {
+    inputs: List(TickInput),
+    digests: List(Bytes),
+    snaps: List(SnapEntry)
+}
+
+pub struct PlayCtrlReq {
+    action: Int,
+    tick: Int,
+    steps: Int
+}
+
+pub struct PickReq {
+    uv_x: Float64,
+    uv_y: Float64,
+    viewport_w: Int,
+    viewport_h: Int
+}
+
+pub struct PinCreateReq {
+    uv_x: Float64,
+    uv_y: Float64,
+    viewport_w: Int,
+    viewport_h: Int,
+    note: Bytes,
+    expected_rev: Int,
+    idempotency_key: Bytes
+}
+
+pub struct PinResolveReq {
+    pin_id: Bytes,
+    reply: Bytes,
+    expected_rev: Int,
+    idempotency_key: Bytes
+}
+
+pub struct CachedBlobOut {
+    mesh_sha256: Bytes,
+    blob: Bytes
+}
+
+pub fn new_model_cache() -> Result(PlayModelCache, PlayOpsError) {
+    var atlas = try map_err(RenderCpu.new_atlas(), |_| => PlayOpsError.Oom)
+    match list_new(PlayModelMeta, 8) {
+        err(_) => {
+            RenderCpu.free_atlas(take atlas)
+            return err(PlayOpsError.Oom)
+        }
+        ok(m0) => {
+            var metas = m0
+            match list_new(PlayGroupPose, 16) {
+                err(_) => {
+                    list_free(take metas)
+                    RenderCpu.free_atlas(take atlas)
+                    return err(PlayOpsError.Oom)
+                }
+                ok(g0) => {
+                    var groups = g0
+                    match list_new(Bytes, 32) {
+                        err(_) => {
+                            list_free(take groups)
+                            list_free(take metas)
+                            RenderCpu.free_atlas(take atlas)
+                            return err(PlayOpsError.Oom)
+                        }
+                        ok(p0) => {
+                            return ok(PlayModelCache { atlas: atlas, metas: metas, groups: groups, part_names: p0 })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn free_model_cache(c: take PlayModelCache) -> Unit {
+    let PlayModelCache { atlas: a, metas: m, groups: g, part_names: p } = c
+    list_free(take p)
+    list_free(take g)
+    list_free(take m)
+    RenderCpu.free_atlas(take a)
+}
+
+pub fn cache_has_model(c: read PlayModelCache, model_id: Int) -> Bool {
+    let n = list_len(read c.metas)
+    for i in 0 .. n {
+        match list_get(read c.metas, i) {
+            ok(mt) => {
+                if mt.model_id == model_id {
+                    return true
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return false
+}
+
+pub fn cache_model_sha(c: read PlayModelCache, model_id: Int) -> Bytes {
+    let n = list_len(read c.metas)
+    for i in 0 .. n {
+        match list_get(read c.metas, i) {
+            ok(mt) => {
+                if mt.model_id == model_id {
+                    return unwrap_or(bytes_clone(read mt.mesh_sha256), "")
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return ""
+}
+
+pub fn cache_model_recipe_sha(c: read PlayModelCache, model_id: Int) -> Bytes {
+    let n = list_len(read c.metas)
+    for i in 0 .. n {
+        match list_get(read c.metas, i) {
+            ok(mt) => {
+                if mt.model_id == model_id {
+                    return unwrap_or(bytes_clone(read mt.recipe_sha256), "")
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return ""
+}
+
+pub fn cache_add_extracted(c: inout PlayModelCache, model_id: Int, mesh: read ExtractedModel) -> Result(CachedBlobOut, PlayOpsError) {
+    let rsha = try map_err(Mesher.extracted_recipe_sha256(read mesh), |_| => PlayOpsError.Oom)
+    let msha = try map_err(Mesher.extracted_mesh_sha256(read mesh), |_| => PlayOpsError.Oom)
+    let msha_ret = try map_err(bytes_clone(read msha), |_| => PlayOpsError.Oom)
+    let blob = try map_err(Server.encode_mesh_blob(model_id, read mesh), |_| => PlayOpsError.RenderFailed)
+    try map_err(RenderCpu.atlas_append_model(inout c.atlas, model_id, read mesh), |_| => PlayOpsError.RenderFailed)
+    let g_start = list_len(read c.groups)
+    let gn = Mesher.extracted_group_count(read mesh)
+    for gi in 0 .. gn {
+        let g = try map_err(Mesher.extracted_group_at(read mesh, gi), |_| => PlayOpsError.RenderFailed)
+        _ = try map_err(list_push(inout c.groups, PlayGroupPose { group_id: g.group_id, offset: g.offset, rot: g.rot }), |_| => PlayOpsError.Oom)
+    }
+    let p_start = list_len(read c.part_names)
+    let pn = Mesher.extracted_part_count(read mesh)
+    for pi in 0 .. pn {
+        let pp = try map_err(Mesher.extracted_part_path(read mesh, pi), |_| => PlayOpsError.Oom)
+        _ = try map_err(list_push(inout c.part_names, pp), |_| => PlayOpsError.Oom)
+    }
+    _ = try map_err(list_push(inout c.metas, PlayModelMeta { model_id: model_id, recipe_sha256: rsha, mesh_sha256: msha, group_start: g_start, group_count: gn, part_start: p_start, part_count: pn }), |_| => PlayOpsError.Oom)
+    return ok(CachedBlobOut { mesh_sha256: msha_ret, blob: blob })
+}
+
+pub fn build_world_instances(world: read World, cache: read PlayModelCache, out_insts: inout List(PacketInstanceInput)) -> Result(Unit, PlayOpsError) {
+    let en = Ecs.entity_count(read world)
+    let mn = list_len(read cache.metas)
+    for row in 0 .. en {
+        let eid = try map_err(Ecs.entity_id_at_row(read world, row), |_| => PlayOpsError.Oom)
+        let tr = try map_err(Ecs.transform_at_row(read world, row), |_| => PlayOpsError.Oom)
+        let emeta = try map_err(Ecs.meta_at_row(read world, row), |_| => PlayOpsError.Oom)
+        if emeta.model_id > 0 {
+            var meta_idx = -1
+            for mi in 0 .. mn {
+                let mt = try map_err(list_get(read cache.metas, mi), |_| => PlayOpsError.Oom)
+                if mt.model_id == emeta.model_id {
+                    meta_idx = mi
+                    break
+                }
+            }
+            if meta_idx >= 0 {
+                let mt = try map_err(list_get(read cache.metas, meta_idx), |_| => PlayOpsError.Oom)
+                let ent_mat = Geometry.mat4_from_trs(tr.pos, tr.rot, tr.scale)
+                for gi in 0 .. mt.group_count {
+                    let gp = try map_err(list_get(read cache.groups, mt.group_start +% gi), |_| => PlayOpsError.Oom)
+                    let grp_mat = Geometry.mat4_from_trs(gp.offset, gp.rot, Geometry.vec3_one())
+                    let wm = Geometry.mat4_mul(read ent_mat, read grp_mat)
+                    _ = try map_err(list_push(inout out_insts, PacketInstanceInput { entity_id: eid, model_id: emeta.model_id, part_group_id: gp.group_id, flags: 0, mesh_hash_lo: 0, mesh_hash_hi: 0, world_mat: wm }), |_| => PlayOpsError.Oom)
+                }
+            }
+        }
+    }
+    return ok(())
+}
+
+pub fn build_pin_anchors_from_manifest(m: read PinManifest, out_pins: inout List(PacketPinInput)) -> Result(Unit, PlayOpsError) {
+    let n = Pins.manifest_pin_count(read m)
+    for i in 0 .. n {
+        if i >= MAX_PACKET_PINS {
+            break
+        }
+        let rec = try map_err(Pins.manifest_pin_at(read m, i), |_| => PlayOpsError.Oom)
+        var mode_code = 0
+        if bytes_eq(read rec.mode, "model") {
+            mode_code = 1
+        } else if bytes_eq(read rec.mode, "view") {
+            mode_code = 2
+        }
+        if bytes_eq(read rec.status, "resolved") {
+            mode_code = mode_code +% 10
+        }
+        _ = try map_err(list_push(inout out_pins, PacketPinInput { pin_index: i +% 1, mode: mode_code, world_pos: rec.target.world_pos, world_normal: rec.target.world_normal }), |_| => PlayOpsError.Oom)
+    }
+    return ok(())
+}
+
+pub fn encode_frame_packet(world: read World, cache: read PlayModelCache, cam: SceneCamera, lights: read List(SceneLight), viewport_w: Int, viewport_h: Int, tick: Int, seq: Int, scene_rev: Int, pins_in: read List(PacketPinInput)) -> Result(Bytes, PlayOpsError) {
+    with var insts = try map_err(list_new(PacketInstanceInput, 64), |_| => PlayOpsError.Oom) {
+        try build_world_instances(read world, read cache, inout insts)
+        return map_err(RenderPacket.encode_packet(tick, seq, scene_rev, cam, viewport_w, viewport_h, read insts, read lights, read pins_in), |_| => PlayOpsError.RenderFailed)
+    } close list_free(take insts)
+}
+
+pub fn render_packet_to_png_file(path: read Bytes, pkt: read Bytes, cache: read PlayModelCache) -> Result(Bytes, PlayOpsError) with Files {
+    let img = try map_err(RenderCpu.render_scene_shot_png(read pkt, read cache.atlas), |_| => PlayOpsError.RenderFailed)
+    _ = try map_err(Png.write_png_file(read path, read img.png_bytes), |_| => PlayOpsError.Io)
+    return ok(img.png_sha256)
+}
+
+fn pick_tie_before(sa: Int, ga: Int, grpa: Int, ta: Int, sb: Int, gb: Int, grpb: Int, tb: Int) -> Bool {
+    if sa != sb {
+        return sa < sb
+    }
+    if ga != gb {
+        return ga < gb
+    }
+    if grpa != grpb {
+        return grpa < grpb
+    }
+    return ta < tb
+}
+
+fn find_span_idx(atlas: read MeshAtlas, model_id: Int, group_id: Int) -> Int {
+    let n = RenderCpu.atlas_span_count(read atlas)
+    for i in 0 .. n {
+        match RenderCpu.atlas_span_at(read atlas, i) {
+            ok(sp) => {
+                if sp.model_id == model_id and sp.group_id == group_id {
+                    return i
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return -1
+}
+
+pub fn pick_world(world: read World, cache: read PlayModelCache, cam: SceneCamera, uv_x: Float64, uv_y: Float64, aspect: Float64) -> Result(PickResult, PlayOpsError) {
+    let ray = try map_err(Picking.camera_ray(cam, uv_x, uv_y, aspect), |_| => PlayOpsError.InvalidArg)
+    let orig = ray.origin
+    let dir = Geometry.safe_norm3(ray.dir, Geometry.vec3(0.0, 0.0, -1.0))
+    let lo = cam.near
+    let hi = cam.far
+    var has_hit = false
+    var best_t = hi
+    var best_slot = 0
+    var best_gen = 0
+    var best_grp = 0
+    var best_tri = 0
+    var best_pid = 0
+    var best_ru = 0
+    var best_meta_idx = -1
+    var best_entity_row = -1
+    var best_wpos = Geometry.vec3_zero()
+    var best_lpos = Geometry.vec3_zero()
+    var best_wnorm = Geometry.vec3(0.0, 1.0, 0.0)
+    var best_bary = Geometry.vec3_zero()
+    let en = Ecs.entity_count(read world)
+    let mn = list_len(read cache.metas)
+    for row in 0 .. en {
+        let eid = try map_err(Ecs.entity_id_at_row(read world, row), |_| => PlayOpsError.Oom)
+        let tr = try map_err(Ecs.transform_at_row(read world, row), |_| => PlayOpsError.Oom)
+        let emeta = try map_err(Ecs.meta_at_row(read world, row), |_| => PlayOpsError.Oom)
+        if emeta.model_id > 0 {
+            var meta_idx = -1
+            for mi in 0 .. mn {
+                let mt = try map_err(list_get(read cache.metas, mi), |_| => PlayOpsError.Oom)
+                if mt.model_id == emeta.model_id {
+                    meta_idx = mi
+                    break
+                }
+            }
+            if meta_idx >= 0 {
+                let mt = try map_err(list_get(read cache.metas, meta_idx), |_| => PlayOpsError.Oom)
+                let ent_mat = Geometry.mat4_from_trs(tr.pos, tr.rot, tr.scale)
+                for gi in 0 .. mt.group_count {
+                    let gp = try map_err(list_get(read cache.groups, mt.group_start +% gi), |_| => PlayOpsError.Oom)
+                    let sp_idx = find_span_idx(read cache.atlas, emeta.model_id, gp.group_id)
+                    if sp_idx >= 0 {
+                        let sp = try map_err(RenderCpu.atlas_span_at(read cache.atlas, sp_idx), |_| => PlayOpsError.Oom)
+                        let grp_mat = Geometry.mat4_from_trs(gp.offset, gp.rot, Geometry.vec3_one())
+                        let wm = Geometry.mat4_mul(read ent_mat, read grp_mat)
+                        let tend = sp.tri_start +% sp.tri_count
+                        for ti in sp.tri_start .. tend {
+                            let tri = try map_err(RenderCpu.atlas_tri_at(read cache.atlas, ti), |_| => PlayOpsError.Oom)
+                            let va = try map_err(RenderCpu.atlas_vert_at(read cache.atlas, tri.a), |_| => PlayOpsError.Oom)
+                            let vb = try map_err(RenderCpu.atlas_vert_at(read cache.atlas, tri.b), |_| => PlayOpsError.Oom)
+                            let vc = try map_err(RenderCpu.atlas_vert_at(read cache.atlas, tri.c), |_| => PlayOpsError.Oom)
+                            let wa = Geometry.mat4_transform_point(read wm, va.pos)
+                            let wb = Geometry.mat4_transform_point(read wm, vb.pos)
+                            let wc = Geometry.mat4_transform_point(read wm, vc.pos)
+                            let e1 = Geometry.vec3_sub(wb, wa)
+                            let e2 = Geometry.vec3_sub(wc, wa)
+                            let pvec = Geometry.vec3_cross(dir, e2)
+                            let det = Geometry.vec3_dot(e1, pvec)
+                            if float_abs(det) >= PICK_DET_EPS {
+                                let inv_det = 1.0 / det
+                                let tvec = Geometry.vec3_sub(orig, wa)
+                                let u = Geometry.vec3_dot(tvec, pvec) * inv_det
+                                if u >= -1.0e-9 and u <= 1.0 + 1.0e-9 {
+                                    let qvec = Geometry.vec3_cross(tvec, e1)
+                                    let v = Geometry.vec3_dot(dir, qvec) * inv_det
+                                    if v >= -1.0e-9 and (u + v) <= 1.0 + 1.0e-9 {
+                                        let t = Geometry.vec3_dot(e2, qvec) * inv_det
+                                        if t >= lo and t <= hi {
+                                            let local_ti = ti -% sp.tri_start
+                                            var wins = false
+                                            if not has_hit {
+                                                wins = true
+                                            } else if t < best_t - PICK_DEPTH_EPS {
+                                                wins = true
+                                            } else if float_abs(t - best_t) <= PICK_DEPTH_EPS {
+                                                wins = pick_tie_before(eid.slot, eid.gen, gp.group_id, local_ti, best_slot, best_gen, best_grp, best_tri)
+                                            }
+                                            if wins {
+                                                has_hit = true
+                                                best_t = Geometry.canon_f64(t)
+                                                best_slot = eid.slot
+                                                best_gen = eid.gen
+                                                best_grp = gp.group_id
+                                                best_tri = local_ti
+                                                best_pid = tri.part_id
+                                                best_ru = tri.seam_runner_up
+                                                best_meta_idx = meta_idx
+                                                best_entity_row = row
+                                                let bu = Math.clamp(u, 0.0, 1.0)
+                                                let bv = Math.clamp(v, 0.0, 1.0)
+                                                let bw = Math.clamp(1.0 - bu - bv, 0.0, 1.0)
+                                                best_bary = Geometry.vec3(bw, bu, bv)
+                                                best_wpos = Geometry.vec3_add(orig, Geometry.vec3_scale(dir, best_t))
+                                                best_lpos = Geometry.vec3_add(
+                                                    Geometry.vec3_scale(va.pos, bw),
+                                                    Geometry.vec3_add(Geometry.vec3_scale(vb.pos, bu), Geometry.vec3_scale(vc.pos, bv))
+                                                )
+                                                let fn_v = Geometry.safe_norm3(Geometry.vec3_cross(e1, e2), Geometry.vec3(0.0, 1.0, 0.0))
+                                                if Geometry.vec3_dot(fn_v, dir) > 0.0 {
+                                                    best_wnorm = Geometry.vec3_scale(fn_v, -1.0)
+                                                } else {
+                                                    best_wnorm = fn_v
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if not has_hit or best_entity_row < 0 or best_meta_idx < 0 {
+        let miss_pos = Geometry.vec3_add(orig, Geometry.vec3_scale(dir, 6.0))
+        let miss_eid = try map_err(Ecs.entity_id(0, 0), |_| => PlayOpsError.Oom)
+        return ok(PickResult { hit: false, mode: "view", entity: "", entity_id: miss_eid, part_group_id: 0, part_path: "", seam_runner_up: "", tri_index: -1, t: 6.0, world_pos: miss_pos, local_pos: Geometry.vec3_zero(), world_normal: Geometry.vec3_scale(dir, -1.0), barycentric: Geometry.vec3_zero() })
+    }
+    let ent_key = try map_err(Ecs.entity_key_at_row(read world, best_entity_row), |_| => PlayOpsError.Oom)
+    let ent_id = try map_err(Ecs.entity_id_at_row(read world, best_entity_row), |_| => PlayOpsError.Oom)
+    let mt = try map_err(list_get(read cache.metas, best_meta_idx), |_| => PlayOpsError.Oom)
+    var part_path: Bytes = ""
+    if best_pid >= 0 and best_pid < mt.part_count {
+        part_path = unwrap_or(list_get(read cache.part_names, mt.part_start +% best_pid), "")
+    }
+    var seam_ru: Bytes = ""
+    if best_ru > 0 and best_ru < mt.part_count {
+        seam_ru = unwrap_or(list_get(read cache.part_names, mt.part_start +% best_ru), "")
+    }
+    return ok(PickResult { hit: true, mode: "scene", entity: ent_key, entity_id: ent_id, part_group_id: best_grp, part_path: part_path, seam_runner_up: seam_ru, tri_index: best_tri, t: best_t, world_pos: best_wpos, local_pos: best_lpos, world_normal: best_wnorm, barycentric: best_bary })
+}
+
+pub fn new_play_history() -> Result(PlayHistory, PlayOpsError) {
+    var ins = try map_err(list_new(TickInput, 256), |_| => PlayOpsError.Oom)
+    match list_new(Bytes, 256) {
+        err(_) => {
+            list_free(take ins)
+            return err(PlayOpsError.Oom)
+        }
+        ok(d0) => {
+            var digs = d0
+            match list_new(SnapEntry, 32) {
+                err(_) => {
+                    list_free(take digs)
+                    list_free(take ins)
+                    return err(PlayOpsError.Oom)
+                }
+                ok(s0) => {
+                    return ok(PlayHistory { inputs: ins, digests: digs, snaps: s0 })
+                }
+            }
+        }
+    }
+}
+
+pub fn free_play_history(h: take PlayHistory) -> Unit {
+    let PlayHistory { inputs: ins, digests: ds, snaps: ss } = h
+    list_free(take ss)
+    list_free(take ds)
+    list_free(take ins)
+}
+
+pub fn history_clear(h: inout PlayHistory) -> Unit {
+    list_clear(inout h.inputs)
+    list_clear(inout h.digests)
+    list_clear(inout h.snaps)
+}
+
+pub fn history_len(h: read PlayHistory) -> Int {
+    return list_len(read h.inputs)
+}
+
+pub fn history_input_at(h: read PlayHistory, tick_1based: Int) -> TickInput {
+    let idx = tick_1based -% 1
+    if idx < 0 or idx >= list_len(read h.inputs) {
+        return Replay.tick_input_zero(tick_1based)
+    }
+    return unwrap_or(list_get(read h.inputs, idx), Replay.tick_input_zero(tick_1based))
+}
+
+pub fn history_record_tick(h: inout PlayHistory, inp: TickInput, digest: read Bytes) -> Result(Unit, PlayOpsError) {
+    if list_len(read h.inputs) >= MAX_REPLAY_TICKS {
+        return ok(())
+    }
+    let dc = try map_err(bytes_clone(read digest), |_| => PlayOpsError.Oom)
+    _ = try map_err(list_push(inout h.inputs, inp), |_| => PlayOpsError.Oom)
+    _ = try map_err(list_push(inout h.digests, dc), |_| => PlayOpsError.Oom)
+    return ok(())
+}
+
+pub fn history_record_snap(h: inout PlayHistory, tick: Int, snap_json: read Bytes) -> Result(Unit, PlayOpsError) {
+    if list_len(read h.snaps) >= 512 {
+        return ok(())
+    }
+    let sc = try map_err(bytes_clone(read snap_json), |_| => PlayOpsError.Oom)
+    _ = try map_err(list_push(inout h.snaps, SnapEntry { tick: tick, snap_json: sc }), |_| => PlayOpsError.Oom)
+    return ok(())
+}
+
+pub fn history_find_best_snap(h: read PlayHistory, target_tick: Int) -> Int {
+    let n = list_len(read h.snaps)
+    var best = -1
+    var best_t = -1
+    for i in 0 .. n {
+        match list_get(read h.snaps, i) {
+            ok(se) => {
+                if se.tick <= target_tick and se.tick >= best_t {
+                    best_t = se.tick
+                    best = i
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return best
+}
+
+pub fn history_snap_at(h: read PlayHistory, idx: Int) -> Result(SnapEntry, PlayOpsError) {
+    return map_err(list_get(read h.snaps, idx), |_| => PlayOpsError.InvalidArg)
+}
+
+pub fn history_truncate_after(h: inout PlayHistory, keep_ticks: Int) -> Result(Unit, PlayOpsError) {
+    let cur_n = list_len(read h.inputs)
+    if keep_ticks < 0 or keep_ticks >= cur_n {
+        return ok(())
+    }
+    with var new_ins = try map_err(list_new(TickInput, keep_ticks +% 4), |_| => PlayOpsError.Oom) {
+        with var new_digs = try map_err(list_new(Bytes, keep_ticks +% 4), |_| => PlayOpsError.Oom) {
+            for i in 0 .. keep_ticks {
+                let inp = try map_err(list_get(read h.inputs, i), |_| => PlayOpsError.Oom)
+                let dig = try map_err(list_get(read h.digests, i), |_| => PlayOpsError.Oom)
+                _ = try map_err(list_push(inout new_ins, inp), |_| => PlayOpsError.Oom)
+                _ = try map_err(list_push(inout new_digs, dig), |_| => PlayOpsError.Oom)
+            }
+            list_clear(inout h.inputs)
+            list_clear(inout h.digests)
+            for i in 0 .. keep_ticks {
+                let inp = try map_err(list_get(read new_ins, i), |_| => PlayOpsError.Oom)
+                let dig = try map_err(list_get(read new_digs, i), |_| => PlayOpsError.Oom)
+                _ = try map_err(list_push(inout h.inputs, inp), |_| => PlayOpsError.Oom)
+                _ = try map_err(list_push(inout h.digests, dig), |_| => PlayOpsError.Oom)
+            }
+        } close list_free(take new_digs)
+    } close list_free(take new_ins)
+    with var new_snaps = try map_err(list_new(SnapEntry, 32), |_| => PlayOpsError.Oom) {
+        let sn = list_len(read h.snaps)
+        for i in 0 .. sn {
+            let se = try map_err(list_get(read h.snaps, i), |_| => PlayOpsError.Oom)
+            if se.tick <= keep_ticks {
+                _ = try map_err(list_push(inout new_snaps, se), |_| => PlayOpsError.Oom)
+            }
+        }
+        list_clear(inout h.snaps)
+        let nsn = list_len(read new_snaps)
+        for i in 0 .. nsn {
+            let se = try map_err(list_get(read new_snaps, i), |_| => PlayOpsError.Oom)
+            _ = try map_err(list_push(inout h.snaps, se), |_| => PlayOpsError.Oom)
+        }
+    } close list_free(take new_snaps)
+    return ok(())
+}
+
+pub fn write_history_tape_file(path: read Bytes, pin_id: read Bytes, scene_path: read Bytes, tick_count: Int, hist: read PlayHistory, snap_json: read Bytes) -> Result(Unit, PlayOpsError) with Files {
+    var count = tick_count
+    let max_n = list_len(read hist.inputs)
+    if count > max_n {
+        count = max_n
+    }
+    if count < 0 {
+        count = 0
+    }
+    with var runs = try map_err(list_new(InputRun, 32), |_| => PlayOpsError.Oom) {
+        with var digs = try map_err(list_new(Bytes, count +% 4), |_| => PlayOpsError.Oom) {
+            for i in 0 .. count {
+                let inp = try map_err(list_get(read hist.inputs, i), |_| => PlayOpsError.Oom)
+                let dg = try map_err(list_get(read hist.digests, i), |_| => PlayOpsError.Oom)
+                _ = try map_err(list_push(inout digs, dg), |_| => PlayOpsError.Oom)
+                let rn = list_len(read runs)
+                var merged = false
+                if rn > 0 {
+                    let last = try map_err(list_get(read runs, rn -% 1), |_| => PlayOpsError.Oom)
+                    if last.move_x_q == inp.move_x_q and last.move_z_q == inp.move_z_q and last.buttons == inp.buttons {
+                        _ = try map_err(list_set(inout runs, rn -% 1, InputRun { count: last.count +% 1, move_x_q: last.move_x_q, move_z_q: last.move_z_q, buttons: last.buttons }), |_| => PlayOpsError.Oom)
+                        merged = true
+                    }
+                }
+                if not merged {
+                    _ = try map_err(list_push(inout runs, InputRun { count: 1, move_x_q: inp.move_x_q, move_z_q: inp.move_z_q, buttons: inp.buttons }), |_| => PlayOpsError.Oom)
+                }
+            }
+            with var sb = try map_err(buf_new(bytes_len(read snap_json) +% 16), |_| => PlayOpsError.Oom) {
+                try map_err(buf_append_bytes(inout sb, read snap_json), |_| => PlayOpsError.Oom)
+                let final_sha = try map_err(Replay.compute_final_sha256(read digs, read sb), |_| => PlayOpsError.Oom)
+                with var out = try map_err(buf_new(512), |_| => PlayOpsError.Oom) {
+                    try map_err(buf_append_slice(inout out, str_slice("{\"schema_version\":1,\"state_schema_version\":1,\"name\":")), |_| => PlayOpsError.Oom)
+                    try map_err(Replay.append_json_escaped(inout out, read pin_id), |_| => PlayOpsError.Oom)
+                    try map_err(buf_append_slice(inout out, str_slice(",\"scene_path\":")), |_| => PlayOpsError.Oom)
+                    try map_err(Replay.append_json_escaped(inout out, read scene_path), |_| => PlayOpsError.Oom)
+                    try map_err(buf_append_slice(inout out, str_slice(",\"tick_count\":")), |_| => PlayOpsError.Oom)
+                    try map_err(buf_append_int(inout out, count), |_| => PlayOpsError.Oom)
+                    try map_err(buf_append_slice(inout out, str_slice(",\"keyframe_interval\":60,\"inputs\":[")), |_| => PlayOpsError.Oom)
+                    let rn = list_len(read runs)
+                    for i in 0 .. rn {
+                        if i > 0 {
+                            try map_err(buf_push_byte(inout out, 44), |_| => PlayOpsError.Oom)
+                        }
+                        let r = try map_err(list_get(read runs, i), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_slice(inout out, str_slice("{\"count\":")), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_int(inout out, r.count), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_slice(inout out, str_slice(",\"move_x\":")), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_int(inout out, r.move_x_q), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_slice(inout out, str_slice(",\"move_z\":")), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_int(inout out, r.move_z_q), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_slice(inout out, str_slice(",\"buttons\":")), |_| => PlayOpsError.Oom)
+                        try map_err(buf_append_int(inout out, r.buttons), |_| => PlayOpsError.Oom)
+                        try map_err(buf_push_byte(inout out, 125), |_| => PlayOpsError.Oom)
+                    }
+                    try map_err(buf_append_slice(inout out, str_slice("],\"tick_digests_64\":[")), |_| => PlayOpsError.Oom)
+                    for i in 0 .. count {
+                        if i > 0 {
+                            try map_err(buf_push_byte(inout out, 44), |_| => PlayOpsError.Oom)
+                        }
+                        let dg = try map_err(list_get(read digs, i), |_| => PlayOpsError.Oom)
+                        try map_err(Replay.append_json_escaped(inout out, read dg), |_| => PlayOpsError.Oom)
+                    }
+                    try map_err(buf_append_slice(inout out, str_slice("],\"final_sha256\":")), |_| => PlayOpsError.Oom)
+                    try map_err(Replay.append_json_escaped(inout out, read final_sha), |_| => PlayOpsError.Oom)
+                    try map_err(buf_append_slice(inout out, str_slice(",\"keyframes\":[]}")), |_| => PlayOpsError.Oom)
+                    let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => PlayOpsError.Oom)
+                    let bs = try map_err(bytes_from_slice(sl), |_| => PlayOpsError.Oom)
+                    try map_err(Pins.stage_file_synced(read path, read bs), |_| => PlayOpsError.Io)
+                    return ok(())
+                } close buf_free(take out)
+            } close buf_free(take sb)
+        } close list_free(take digs)
+    } close list_free(take runs)
+}
+
+fn j_opt_str(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: read Bytes) -> Result(Bytes, PlayOpsError) {
+    match Json.obj_get(read doc, obj, read key) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return map_err(bytes_clone(read def_v), |_| => PlayOpsError.Oom)
+            }
+            return err(PlayOpsError.InvalidJson)
+        }
+        ok(idx) => {
+            let v = try map_err(Json.get_node(read doc, idx), |_| => PlayOpsError.InvalidJson)
+            match v {
+                JsonVal.JStr(s) => {
+                    return ok(s)
+                }
+                _ => {
+                    return err(PlayOpsError.InvalidJson)
+                }
+            }
+        }
+    }
+}
+
+fn j_opt_int(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: Int) -> Result(Int, PlayOpsError) {
+    match Json.obj_get(read doc, obj, read key) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return ok(def_v)
+            }
+            return err(PlayOpsError.InvalidJson)
+        }
+        ok(idx) => {
+            let v = try map_err(Json.get_node(read doc, idx), |_| => PlayOpsError.InvalidJson)
+            match v {
+                JsonVal.JInt(n) => {
+                    return ok(n)
+                }
+                _ => {
+                    return err(PlayOpsError.InvalidJson)
+                }
+            }
+        }
+    }
+}
+
+fn j_opt_f64(doc: read JsonDoc, obj: Int, key: read Bytes, def_v: Float64) -> Result(Float64, PlayOpsError) {
+    match Json.obj_get(read doc, obj, read key) {
+        err(e) => {
+            if Eq.eq(read e, read JsonError.NotFound) {
+                return ok(def_v)
+            }
+            return err(PlayOpsError.InvalidJson)
+        }
+        ok(idx) => {
+            let v = try map_err(Json.get_node(read doc, idx), |_| => PlayOpsError.InvalidJson)
+            match v {
+                JsonVal.JNum(f) => {
+                    return map_err(Geometry.check_finite(f), |_| => PlayOpsError.InvalidArg)
+                }
+                JsonVal.JInt(n) => {
+                    return ok(int_to_float(n))
+                }
+                _ => {
+                    return err(PlayOpsError.InvalidJson)
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_play_ctrl_json(raw: read Bytes) -> Result(PlayCtrlReq, PlayOpsError) {
+    let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
+    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+        let root = Json.root_idx(read doc)
+        let act_s = try j_opt_str(read doc, root, "action", "")
+        var act = 0
+        if bytes_eq(read act_s, "pause") {
+            act = PLAY_CTRL_PAUSE
+        } else if bytes_eq(read act_s, "resume") {
+            act = PLAY_CTRL_RESUME
+        } else if bytes_eq(read act_s, "step") {
+            act = PLAY_CTRL_STEP
+        } else if bytes_eq(read act_s, "seek") {
+            act = PLAY_CTRL_SEEK
+        } else if bytes_eq(read act_s, "reset") {
+            act = PLAY_CTRL_RESET
+        } else {
+            return err(PlayOpsError.InvalidArg)
+        }
+        let tk = try j_opt_int(read doc, root, "tick", 0)
+        var st = try j_opt_int(read doc, root, "steps", 1)
+        if st < 1 {
+            st = 1
+        }
+        if st > 1200 {
+            st = 1200
+        }
+        return ok(PlayCtrlReq { action: act, tick: tk, steps: st })
+    } close Json.free_doc(take doc)
+}
+
+pub fn parse_pick_json(raw: read Bytes) -> Result(PickReq, PlayOpsError) {
+    let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
+    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+        let root = Json.root_idx(read doc)
+        let ux = try j_opt_f64(read doc, root, "uv_x", 0.5)
+        let uy = try j_opt_f64(read doc, root, "uv_y", 0.5)
+        let vw = try j_opt_int(read doc, root, "viewport_w", SHOT_DEFAULT_W)
+        let vh = try j_opt_int(read doc, root, "viewport_h", SHOT_DEFAULT_H)
+        if ux < 0.0 or ux > 1.0 or uy < 0.0 or uy > 1.0 or vw < 16 or vw > 4096 or vh < 16 or vh > 4096 {
+            return err(PlayOpsError.InvalidArg)
+        }
+        return ok(PickReq { uv_x: ux, uv_y: uy, viewport_w: vw, viewport_h: vh })
+    } close Json.free_doc(take doc)
+}
+
+pub fn parse_pin_create_json(raw: read Bytes) -> Result(PinCreateReq, PlayOpsError) {
+    let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
+    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+        let root = Json.root_idx(read doc)
+        let ux = try j_opt_f64(read doc, root, "uv_x", 0.5)
+        let uy = try j_opt_f64(read doc, root, "uv_y", 0.5)
+        var vw = try j_opt_int(read doc, root, "viewport_w", SHOT_DEFAULT_W)
+        var vh = try j_opt_int(read doc, root, "viewport_h", SHOT_DEFAULT_H)
+        if ux < 0.0 or ux > 1.0 or uy < 0.0 or uy > 1.0 or vw < 16 or vh < 16 {
+            return err(PlayOpsError.InvalidArg)
+        }
+        if vw > SHOT_MAX_W {
+            vw = SHOT_MAX_W
+        }
+        if vh > SHOT_MAX_H {
+            vh = SHOT_MAX_H
+        }
+        let note = try j_opt_str(read doc, root, "note", "")
+        let erev = try j_opt_int(read doc, root, "expected_rev", -1)
+        let ikey = try j_opt_str(read doc, root, "idempotency_key", "")
+        return ok(PinCreateReq { uv_x: ux, uv_y: uy, viewport_w: vw, viewport_h: vh, note: note, expected_rev: erev, idempotency_key: ikey })
+    } close Json.free_doc(take doc)
+}
+
+pub fn parse_pin_resolve_json(raw: read Bytes) -> Result(PinResolveReq, PlayOpsError) {
+    let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
+    with doc = try map_err(Json.parse(sl), |_| => PlayOpsError.InvalidJson) {
+        let root = Json.root_idx(read doc)
+        let pid = try j_opt_str(read doc, root, "id", "")
+        if bytes_len(read pid) == 0 {
+            return err(PlayOpsError.InvalidArg)
+        }
+        let rep = try j_opt_str(read doc, root, "reply", "")
+        let erev = try j_opt_int(read doc, root, "expected_rev", -1)
+        let ikey = try j_opt_str(read doc, root, "idempotency_key", "")
+        return ok(PinResolveReq { pin_id: pid, reply: rep, expected_rev: erev, idempotency_key: ikey })
+    } close Json.free_doc(take doc)
+}
+
+pub fn encode_control_resolve_body(pin_id: read Bytes, reply: read Bytes, expected_rev: Int, idempotency_key: read Bytes) -> Result(Bytes, PlayOpsError) {
+    with var b = try map_err(buf_new(256), |_| => PlayOpsError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("{\"id\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read pin_id), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"reply\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read reply), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"expected_rev\":")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_int(inout b, expected_rev), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"idempotency_key\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read idempotency_key), |_| => PlayOpsError.Oom)
+        try map_err(buf_push_byte(inout b, 125), |_| => PlayOpsError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => PlayOpsError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => PlayOpsError.Oom)
+    } close buf_free(take b)
+}
+
+fn append_v3(b: inout ByteBuf, v: Vec3) -> Result(Unit, PlayOpsError) {
+    try map_err(buf_push_byte(inout b, 91), |_| => PlayOpsError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(v.x)), |_| => PlayOpsError.Oom)
+    try map_err(buf_push_byte(inout b, 44), |_| => PlayOpsError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(v.y)), |_| => PlayOpsError.Oom)
+    try map_err(buf_push_byte(inout b, 44), |_| => PlayOpsError.Oom)
+    try map_err(buf_append_float(inout b, Geometry.canon_f64(v.z)), |_| => PlayOpsError.Oom)
+    return map_err(buf_push_byte(inout b, 93), |_| => PlayOpsError.Oom)
+}
+
+pub fn encode_pick_resp_json(pr: read PickResult, tick: Int) -> Result(Bytes, PlayOpsError) {
+    with var b = try map_err(buf_new(512), |_| => PlayOpsError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"hit\":")), |_| => PlayOpsError.Oom)
+        try map_err(Fmt.append_bool(inout b, pr.hit), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"tick\":")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_int(inout b, tick), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"mode\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read pr.mode), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"entity\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read pr.entity), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"part_group_id\":")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_int(inout b, pr.part_group_id), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"part\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read pr.part_path), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"seam_runner_up\":")), |_| => PlayOpsError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read pr.seam_runner_up), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"tri_index\":")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_int(inout b, pr.tri_index), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"t\":")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_float(inout b, Geometry.canon_f64(pr.t)), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"world_pos\":")), |_| => PlayOpsError.Oom)
+        try append_v3(inout b, pr.world_pos)
+        try map_err(buf_append_slice(inout b, str_slice(",\"local_pos\":")), |_| => PlayOpsError.Oom)
+        try append_v3(inout b, pr.local_pos)
+        try map_err(buf_append_slice(inout b, str_slice(",\"world_normal\":")), |_| => PlayOpsError.Oom)
+        try append_v3(inout b, pr.world_normal)
+        try map_err(buf_push_byte(inout b, 125), |_| => PlayOpsError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => PlayOpsError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => PlayOpsError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn encode_pin_envelope_json(manifest_rev: Int, rec: read PinRecord) -> Result(Bytes, PlayOpsError) {
+    with var b = try map_err(buf_new(1024), |_| => PlayOpsError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"manifest_rev\":")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_int(inout b, manifest_rev), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"untrusted_note_notice\":\"")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, UNTRUSTED_NOTE_NOTICE), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice("\",\"pin\":")), |_| => PlayOpsError.Oom)
+        try map_err(Pins.encode_pin_json(read rec, inout b), |_| => PlayOpsError.Oom)
+        try map_err(buf_push_byte(inout b, 125), |_| => PlayOpsError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => PlayOpsError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => PlayOpsError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn make_pin_artifact_path(pin_id: read Bytes, suffix: Slice(static)) -> Result(Bytes, PlayOpsError) {
+    with var b = try map_err(buf_new(64), |_| => PlayOpsError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice(".mist/pins/")), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_bytes(inout b, read pin_id), |_| => PlayOpsError.Oom)
+        try map_err(buf_append_slice(inout b, suffix), |_| => PlayOpsError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => PlayOpsError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => PlayOpsError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn sha256_bytes_hex(raw: read Bytes) -> Result(Bytes, PlayOpsError) {
+    let sl = try map_err(bytes_slice(read raw, 0, bytes_len(read raw)), |_| => PlayOpsError.Oom)
+    let dig = try map_err(Crypto.sha256(sl), |_| => PlayOpsError.Oom)
+    let dsl = try map_err(bytes_slice(read dig, 0, bytes_len(read dig)), |_| => PlayOpsError.Oom)
+    return map_err(Crypto.hex_encode(dsl), |_| => PlayOpsError.Oom)
+}
+
+pub fn pin_target_from_pick(pr: read PickResult, uv_x: Float64, uv_y: Float64) -> Result(PinTarget, PlayOpsError) {
+    let ent = try map_err(bytes_clone(read pr.entity), |_| => PlayOpsError.Oom)
+    let part = try map_err(bytes_clone(read pr.part_path), |_| => PlayOpsError.Oom)
+    let ru = try map_err(bytes_clone(read pr.seam_runner_up), |_| => PlayOpsError.Oom)
+    return ok(PinTarget { entity: ent, part: part, seam_runner_up: ru, tri_index: pr.tri_index, world_pos: pr.world_pos, local_pos: pr.local_pos, world_normal: pr.world_normal, screen_uv_x: Geometry.canon_f64(uv_x), screen_uv_y: Geometry.canon_f64(uv_y), bary_u: Geometry.canon_f64(pr.barycentric.y), bary_v: Geometry.canon_f64(pr.barycentric.z), bary_w: Geometry.canon_f64(pr.barycentric.x) })
+}
+
+test "play_ops parses requests manages history and picks world sphere" {
+    match parse_play_ctrl_json("{\"action\":\"seek\",\"tick\":120}") {
+        ok(c) => {
+            expect_eq(c.action, PLAY_CTRL_SEEK)
+            expect_eq(c.tick, 120)
+        }
+        err(e) => {
+            expect(Eq.eq(read e, read PlayOpsError.Oom))
+        }
+    }
+    match parse_pin_create_json("{\"uv_x\":0.5,\"uv_y\":0.5,\"viewport_w\":640,\"viewport_h\":360,\"note\":\"check arch\",\"expected_rev\":0,\"idempotency_key\":\"k1\"}") {
+        ok(p) => {
+            expect_eq(p.viewport_w, 640)
+            expect_eq(p.expected_rev, 0)
+            expect(bytes_eq(read p.note, "check arch"))
+        }
+        err(e) => {
+            expect(Eq.eq(read e, read PlayOpsError.Oom))
+        }
+    }
+    match Sdf.new_builder() {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(b0) => {
+            with var sb = b0 {
+                match Sdf.begin_group(inout sb, "root", -1, "", Geometry.vec3_zero(), Geometry.quat_identity()) {
+                    ok(gid) => {
+                        match Sdf.sphere(inout sb, "body/core", true, 1.0, Sdf.default_material()) {
+                            ok(nid) => {
+                                if is_ok(Sdf.set_group_root(inout sb, gid, nid)) {
+                                    match Sdf.compile_model(read sb) {
+                                        ok(m0) => {
+                                            with mdl = m0 {
+                                                match Mesher.extract_model(read mdl, 16, 1) {
+                                                    ok(ex0) => {
+                                                        with ex = ex0 {
+                                                            match new_model_cache() {
+                                                                ok(c0) => {
+                                                                    with var cache = c0 {
+                                                                        if is_ok(cache_add_extracted(inout cache, 1, read ex)) {
+                                                                            match Ecs.new_world() {
+                                                                                ok(w0) => {
+                                                                                    with var w = w0 {
+                                                                                        if is_ok(Ecs.spawn_entity(inout w, "orb", Ecs.transform_at(Geometry.vec3_zero()), Geometry.vec3_zero(), 1, 1)) {
+                                                                                            let cam = SceneCamera { projection: PROJ_PERSPECTIVE, pos: Geometry.vec3(0.0, 0.0, 5.0), look_at: Geometry.vec3_zero(), up: Geometry.vec3(0.0, 1.0, 0.0), fov_y_deg: 50.0, ortho_height: 4.0, near: 0.1, far: 100.0 }
+                                                                                            match pick_world(read w, read cache, cam, 0.5, 0.5, 1.0) {
+                                                                                                ok(pr) => {
+                                                                                                    expect(pr.hit)
+                                                                                                    expect(bytes_eq(read pr.entity, "orb"))
+                                                                                                    expect(bytes_eq(read pr.part_path, "body/core"))
+                                                                                                }
+                                                                                                err(e) => {
+                                                                                                    expect(Eq.eq(read e, read PlayOpsError.Oom))
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    } close Ecs.free_world(take w)
+                                                                                }
+                                                                                err(_) => {
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    } close free_model_cache(take cache)
+                                                                }
+                                                                err(_) => {
+                                                                }
+                                                            }
+                                                        } close Mesher.free_extracted_model(take ex)
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                            } close Sdf.free_model(take mdl)
+                                        }
+                                        err(_) => {
+                                        }
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    err(_) => {
+                    }
+                }
+            } close Sdf.free_builder(take sb)
+        }
+    }
+}

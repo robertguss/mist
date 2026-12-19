@@ -147,8 +147,9 @@ pub fn free_play_hub(h: take PlayHub) -> Unit {
     list_free(take mb)
 }
 
-pub fn hub_add_mesh_blob(h: inout PlayHub, model_id: Int, mesh_sha256: read Bytes, blob: Bytes) -> Result(Unit, ServerError) {
+pub fn hub_add_mesh_blob(h: inout PlayHub, model_id: Int, mesh_sha256: read Bytes, blob: read Bytes) -> Result(Unit, ServerError) {
     let sha_c = try map_err(bytes_clone(read mesh_sha256), |_| => ServerError.Oom)
+    let blob_c = try map_err(bytes_clone(read blob), |_| => ServerError.Oom)
     let n = list_len(read h.mesh_blobs)
     for i in 0 .. n {
         let ex = try map_err(list_get(read h.mesh_blobs, i), |_| => ServerError.Oom)
@@ -156,8 +157,54 @@ pub fn hub_add_mesh_blob(h: inout PlayHub, model_id: Int, mesh_sha256: read Byte
             return ok(())
         }
     }
-    _ = try map_err(list_push(inout h.mesh_blobs, MeshBlobEntry { model_id: model_id, mesh_sha256: sha_c, blob: blob }), |_| => ServerError.Oom)
+    _ = try map_err(list_push(inout h.mesh_blobs, MeshBlobEntry { model_id: model_id, mesh_sha256: sha_c, blob: blob_c }), |_| => ServerError.Oom)
     return ok(())
+}
+
+pub fn hub_is_running(h: read PlayHub) -> Bool {
+    return h.running
+}
+
+pub fn hub_pending_cmd_kind(h: read PlayHub) -> Int {
+    if h.cmd_busy and not h.cmd_done {
+        return h.cmd_kind
+    }
+    return HUB_CMD_NONE
+}
+
+pub fn hub_cmd_payload(h: read PlayHub) -> Bytes {
+    return unwrap_or(bytes_clone(read h.cmd_payload), "")
+}
+
+pub fn hub_finish_cmd(h: inout PlayHub, status: Int, body: read Bytes) -> Unit {
+    h.cmd_status = status
+    h.cmd_resp_json = unwrap_or(bytes_clone(read body), "{\"ok\":false}")
+    h.cmd_done = true
+}
+
+pub fn hub_next_input(h: read PlayHub, next_tick: Int) -> TickInput {
+    if h.has_input {
+        return TickInput { seq: next_tick, move_x_q: h.input_move_x, move_z_q: h.input_move_z, buttons: h.input_buttons }
+    }
+    return Replay.tick_input_zero(next_tick)
+}
+
+pub fn hub_next_seq(h: read PlayHub) -> Int {
+    return h.latest_seq +% 1
+}
+
+pub fn hub_publish_frame(h: inout PlayHub, paused: Bool, pkt: read Bytes, seq: Int, tick: Int, dig: read Bytes, max_rec: Int) -> Unit {
+    h.paused = paused
+    h.latest_pkt = unwrap_or(bytes_clone(read pkt), "")
+    h.latest_seq = seq
+    h.latest_tick = tick
+    h.latest_digest = unwrap_or(bytes_clone(read dig), "")
+    h.max_recorded_tick = max_rec
+}
+
+pub fn hub_publish_pkt_only(h: inout PlayHub, pkt: read Bytes, seq: Int) -> Unit {
+    h.latest_pkt = unwrap_or(bytes_clone(read pkt), "")
+    h.latest_seq = seq
 }
 
 pub fn encode_mesh_blob(model_id: Int, mesh: read ExtractedModel) -> Result(Bytes, ServerError) {

@@ -117,6 +117,22 @@ pub fn free_atlas(a: take MeshAtlas) -> Unit {
     list_free(take sp)
 }
 
+pub fn atlas_span_count(a: read MeshAtlas) -> Int {
+    return list_len(read a.spans)
+}
+
+pub fn atlas_span_at(a: read MeshAtlas, idx: Int) -> Result(AtlasGroupSpan, RenderError) {
+    return map_err(list_get(read a.spans, idx), |_| => RenderError.InvalidPacket)
+}
+
+pub fn atlas_vert_at(a: read MeshAtlas, idx: Int) -> Result(DisplayVertex, RenderError) {
+    return map_err(list_get(read a.verts, idx), |_| => RenderError.InvalidPacket)
+}
+
+pub fn atlas_tri_at(a: read MeshAtlas, idx: Int) -> Result(DisplayTri, RenderError) {
+    return map_err(list_get(read a.tris, idx), |_| => RenderError.InvalidPacket)
+}
+
 pub fn atlas_append_model(atlas: inout MeshAtlas, model_id: Int, model: read ExtractedModel) -> Result(Unit, RenderError) {
     let vert_base = list_len(read atlas.verts)
     let tri_base = list_len(read atlas.tris)

@@ -14,6 +14,10 @@ import RenderCpu
 import Physics
 import MistCli
 import Mcp
+import Ws
+import Pins
+import Server
+import PlayOps
 import std.Crypto
 import std.Fmt
 import std.Json
@@ -41,7 +45,11 @@ pub enum MistError {
     ModelInvalid,
     MeshInvalid,
     RenderFailed,
-    PhysicsFailed
+    PhysicsFailed,
+    PinNotFound,
+    StaleRevision,
+    ReadOnly,
+    ControlBusy
 }
 
 pub trait GameApp {
@@ -911,6 +919,9 @@ pub fn error_exit_code(e: read MistError) -> Int {
         MistError.UnsupportedCommand => {
             return 2
         }
+        MistError.ControlBusy => {
+            return 3
+        }
         _ => {
             return 1
         }
@@ -957,6 +968,18 @@ pub fn error_message_bytes(e: read MistError) -> Bytes {
         }
         MistError.PhysicsFailed => {
             return "mist: physics solver rejected collider scale or motion bounds"
+        }
+        MistError.PinNotFound => {
+            return "mist: review pin not found"
+        }
+        MistError.StaleRevision => {
+            return "mist: stale pins manifest_rev"
+        }
+        MistError.ReadOnly => {
+            return "mist: read-only mode (run via bin/mist for project write lock)"
+        }
+        MistError.ControlBusy => {
+            return "mist: busy (active play control endpoint unreachable)"
         }
     }
 }
@@ -2085,6 +2108,1570 @@ pub fn close_generic_app[G: GameApp](app: take G) -> Unit {
     GameApp.close_app(take app)
 }
 
+pub struct WorldSnapOut {
+    tick: Int,
+    tick_digest_64: Bytes,
+    snap_json: Bytes
+}
+
+pub struct PinSourceBundle {
+    has_scene: Bool,
+    scene_raw: Bytes,
+    has_tape: Bool,
+    tape_raw: Bytes,
+    has_snap: Bool,
+    snap_raw: Bytes
+}
+
+pub struct PinReconstructOut {
+    ok_flag: Bool,
+    replay_status: Bytes,
+    first_divergence: Int,
+    tick: Int,
+    tick_digest_64: Bytes,
+    err_kind: MistError
+}
+
+pub struct PlaySimConfig {
+    scene_path: Bytes,
+    scene_sha256: Bytes,
+    build_id: Bytes,
+    cam: SceneCamera,
+    viewport_w: Int,
+    viewport_h: Int,
+    read_only: Bool,
+    model_res: Int,
+    model_workers: Int
+}
+
+pub fn env_flag_is_one(key: read Bytes) -> Bool with Env {
+    match env_get(read key) {
+        ok(v) => {
+            return bytes_eq(read v, "1")
+        }
+        err(_) => {
+            return false
+        }
+    }
+}
+
+pub fn env_opt_bytes(key: read Bytes, fallback: read Bytes) -> Bytes with Env {
+    match env_get(read key) {
+        ok(v) => {
+            if bytes_len(read v) > 0 {
+                return v
+            }
+            return unwrap_or(bytes_clone(read fallback), "")
+        }
+        err(_) => {
+            return unwrap_or(bytes_clone(read fallback), "")
+        }
+    }
+}
+
+pub fn format_play_startup_line(as_json: Bool, host: read Bytes, port: Int, public_origin: read Bytes, token: read Bytes, read_only: Bool, scene_name: read Bytes) -> Result(Bytes, MistError) {
+    with var url_b = try map_err(buf_new(160), |_| => MistError.Oom) {
+        try map_err(buf_append_bytes(inout url_b, read public_origin), |_| => MistError.Oom)
+        try map_err(buf_append_slice(inout url_b, str_slice("/#token=")), |_| => MistError.Oom)
+        try map_err(buf_append_bytes(inout url_b, read token), |_| => MistError.Oom)
+        let usl = try map_err(buf_slice(read url_b, 0, buf_len(read url_b)), |_| => MistError.Oom)
+        let url_s = try map_err(bytes_from_slice(usl), |_| => MistError.Oom)
+        if not as_json {
+            return ok(url_s)
+        }
+        with var b = try map_err(buf_new(320), |_| => MistError.Oom) {
+            try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"url\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read url_s), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"public_origin\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read public_origin), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"host\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read host), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"port\":")), |_| => MistError.Oom)
+            try map_err(buf_append_int(inout b, port), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"token\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read token), map_replay_err)
+            try map_err(buf_append_slice(inout b, str_slice(",\"read_only\":")), |_| => MistError.Oom)
+            try map_err(Fmt.append_bool(inout b, read_only), |_| => MistError.Oom)
+            try map_err(buf_append_slice(inout b, str_slice(",\"scene\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout b, read scene_name), map_replay_err)
+            try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
+            let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
+            return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
+        } close buf_free(take b)
+    } close buf_free(take url_b)
+}
+
+pub fn load_pin_sources_io(pin: read PinRecord) -> Result(PinSourceBundle, MistError) with Files {
+    var has_sc = false
+    var sc_raw: Bytes = ""
+    if bytes_len(read pin.playback.scene_path) > 0 {
+        match read_file_bytes(read pin.playback.scene_path) {
+            ok(b) => {
+                has_sc = true
+                sc_raw = b
+            }
+            err(_) => {
+            }
+        }
+    }
+    var has_tp = false
+    var tp_raw: Bytes = ""
+    if bytes_len(read pin.playback.replay_path) > 0 {
+        match read_file_bytes(read pin.playback.replay_path) {
+            ok(b) => {
+                has_tp = true
+                tp_raw = b
+            }
+            err(_) => {
+            }
+        }
+    }
+    var has_sn = false
+    var sn_raw: Bytes = ""
+    if bytes_len(read pin.playback.snapshot_path) > 0 {
+        match read_file_bytes(read pin.playback.snapshot_path) {
+            ok(b) => {
+                has_sn = true
+                sn_raw = b
+            }
+            err(_) => {
+            }
+        }
+    }
+    return ok(PinSourceBundle { has_scene: has_sc, scene_raw: sc_raw, has_tape: has_tp, tape_raw: tp_raw, has_snap: has_sn, snap_raw: sn_raw })
+}
+
+pub fn format_pin_reconstruct_err_json(replay_status: read Bytes, first_div: Int) -> Result(Bytes, MistError) {
+    with var b = try map_err(buf_new(192), |_| => MistError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("{\"ok\":false,\"error\":")), |_| => MistError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read replay_status), map_replay_err)
+        try map_err(buf_append_slice(inout b, str_slice(",\"replay_status\":")), |_| => MistError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read replay_status), map_replay_err)
+        try map_err(buf_append_slice(inout b, str_slice(",\"first_divergence\":")), |_| => MistError.Oom)
+        try map_err(buf_append_int(inout b, first_div), |_| => MistError.Oom)
+        try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn format_play_ctrl_ok_json(tick: Int, paused: Bool, max_rec: Int, dig: read Bytes) -> Result(Bytes, MistError) {
+    with var b = try map_err(buf_new(192), |_| => MistError.Oom) {
+        try map_err(buf_append_slice(inout b, str_slice("{\"ok\":true,\"tick\":")), |_| => MistError.Oom)
+        try map_err(buf_append_int(inout b, tick), |_| => MistError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"paused\":")), |_| => MistError.Oom)
+        try map_err(Fmt.append_bool(inout b, paused), |_| => MistError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"max_recorded_tick\":")), |_| => MistError.Oom)
+        try map_err(buf_append_int(inout b, max_rec), |_| => MistError.Oom)
+        try map_err(buf_append_slice(inout b, str_slice(",\"tick_digest_64\":")), |_| => MistError.Oom)
+        try map_err(Replay.append_json_escaped(inout b, read dig), map_replay_err)
+        try map_err(buf_push_byte(inout b, 125), |_| => MistError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => MistError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => MistError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn exec_pins_list_io(status_filter: read Bytes) -> Result(CmdTextOut, MistError) with Env, Files, Net {
+    if env_flag_is_one("MIST_CONTROL_DELEGATE") {
+        let cinfo = try map_err(Pins.read_control_file(), |_| => MistError.ControlBusy)
+        with var jb = try map_err(buf_new(64), |_| => MistError.Oom) {
+            try map_err(buf_append_slice(inout jb, str_slice("{\"status\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout jb, read status_filter), map_replay_err)
+            try map_err(buf_push_byte(inout jb, 125), |_| => MistError.Oom)
+            let jsl = try map_err(buf_slice(read jb, 0, buf_len(read jb)), |_| => MistError.Oom)
+            let body = try map_err(bytes_from_slice(jsl), |_| => MistError.Oom)
+            let resp = try map_err(Pins.control_post_json(read cinfo, "/api/control/pins/list", read body), |_| => MistError.ControlBusy)
+            return ok(CmdTextOut { ok_flag: resp.status == 200, payload: resp.body })
+        } close buf_free(take jb)
+    }
+    with m = try map_err(Pins.load_manifest_file(), |_| => MistError.Io) {
+        let js = try map_err(Pins.encode_pin_list_response_json(read m, read status_filter), |_| => MistError.Oom)
+        return ok(CmdTextOut { ok_flag: true, payload: js })
+    } close Pins.free_manifest(take m)
+}
+
+pub fn exec_pins_show_io(pin_id: read Bytes) -> Result(CmdTextOut, MistError) with Env, Files, Net {
+    if env_flag_is_one("MIST_CONTROL_DELEGATE") {
+        let cinfo = try map_err(Pins.read_control_file(), |_| => MistError.ControlBusy)
+        with var jb = try map_err(buf_new(64), |_| => MistError.Oom) {
+            try map_err(buf_append_slice(inout jb, str_slice("{\"id\":")), |_| => MistError.Oom)
+            try map_err(Replay.append_json_escaped(inout jb, read pin_id), map_replay_err)
+            try map_err(buf_push_byte(inout jb, 125), |_| => MistError.Oom)
+            let jsl = try map_err(buf_slice(read jb, 0, buf_len(read jb)), |_| => MistError.Oom)
+            let body = try map_err(bytes_from_slice(jsl), |_| => MistError.Oom)
+            let resp = try map_err(Pins.control_post_json(read cinfo, "/api/control/pins/show", read body), |_| => MistError.ControlBusy)
+            return ok(CmdTextOut { ok_flag: resp.status == 200, payload: resp.body })
+        } close buf_free(take jb)
+    }
+    with m = try map_err(Pins.load_manifest_file(), |_| => MistError.Io) {
+        match Pins.encode_pin_show_response_json(read m, read pin_id) {
+            ok(js) => {
+                return ok(CmdTextOut { ok_flag: true, payload: js })
+            }
+            err(_) => {
+                return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"pin_not_found\"}" })
+            }
+        }
+    } close Pins.free_manifest(take m)
+}
+
+pub fn delegate_pin_resolve_io(req: read CliRequest) -> Result(CmdTextOut, MistError) with Files, Net {
+    let cinfo = try map_err(Pins.read_control_file(), |_| => MistError.ControlBusy)
+    let body = try map_err(PlayOps.encode_control_resolve_body(read req.pin_id, read req.pin_reply, req.pin_expected_rev, read req.pin_idempotency_key), |_| => MistError.Oom)
+    let resp = try map_err(Pins.control_post_json(read cinfo, "/api/control/pins/resolve", read body), |_| => MistError.ControlBusy)
+    return ok(CmdTextOut { ok_flag: resp.status == 200, payload: resp.body })
+}
+
+pub fn load_scene_cam_lights(has_scene: Bool, scene_raw: read Bytes) -> Result(ShotPrepOut, MistError) {
+    with w = try new_world() {
+        return collect_world_shot_prep(read w, has_scene, read scene_raw, "")
+    } close free_world(take w)
+}
+
+pub fn get_scene_name_and_sha(has_scene: Bool, scene_raw: read Bytes, scene_path: read Bytes) -> Result(CachedBlobOut, MistError) {
+    if has_scene {
+        with sc = try parse_scene_bytes(read scene_raw) {
+            let sn = try map_err(Scene.scene_name(read sc), |_| => MistError.Oom)
+            let ss = try map_err(Scene.scene_sha256(read sc), |_| => MistError.Oom)
+            return ok(CachedBlobOut { mesh_sha256: ss, blob: sn })
+        } close free_scene(take sc)
+    }
+    if bytes_len(read scene_path) > 0 {
+        let sn = try map_err(bytes_clone(read scene_path), |_| => MistError.Oom)
+        return ok(CachedBlobOut { mesh_sha256: "", blob: sn })
+    }
+    return ok(CachedBlobOut { mesh_sha256: "", blob: "default" })
+}
+
+pub fn world_snapshot_and_digest_pure[G: GameApp](app: read G, world: read World) -> Result(WorldSnapOut, MistError) {
+    with var vis = try Mist.new_visitor() {
+        Mist.visitor_reset_capture(inout vis)
+        Mist.visit_world(read world, inout vis)
+        GameApp.visit_state(read app, inout vis)
+        try Mist.visitor_error(read vis)
+        let tick = Mist.world_tick(read world)
+        let dig = Mist.visitor_finish_hex(read vis)
+        let snap = try Mist.encode_snapshot_bytes(tick, read dig, read vis)
+        return ok(WorldSnapOut { tick: tick, tick_digest_64: dig, snap_json: snap })
+    } close Mist.free_visitor(take vis)
+}
+
+pub fn world_digest_only_pure[G: GameApp](app: read G, world: read World) -> Result(Bytes, MistError) {
+    with var vis = try Mist.new_visitor() {
+        Mist.visitor_reset_digest(inout vis)
+        Mist.visit_world(read world, inout vis)
+        GameApp.visit_state(read app, inout vis)
+        try Mist.visitor_error(read vis)
+        return ok(Mist.visitor_finish_hex(read vis))
+    } close Mist.free_visitor(take vis)
+}
+
+pub fn restore_world_from_snap_pure[G: GameApp](app: inout G, world: inout World, snap_raw: read Bytes) -> Result(Unit, MistError) {
+    Mist.reset_world(inout world, 1)
+    with var rd = try Mist.decode_snapshot_bytes(read snap_raw, STATE_SCHEMA_VERSION) {
+        try Mist.restore_world(inout world, inout rd)
+        try GameApp.restore_state(inout app, inout rd)
+        if Mist.reader_remaining(read rd) != 0 {
+            return err(MistError.SnapshotMismatch)
+        }
+        return ok(())
+    } close Mist.free_reader(take rd)
+}
+
+pub fn reconstruct_pin_state_pure[G: GameApp](app: inout G, world: inout World, pin: read PinRecord, src: read PinSourceBundle) -> PinReconstructOut {
+    let target_tick = pin.playback.tick
+    var was_diverged = false
+    var div_tick = -1
+    if src.has_tape {
+        Mist.reset_world(inout world, 1)
+        var init_ok = true
+        if src.has_scene {
+            match Mist.parse_scene_bytes(read src.scene_raw) {
+                ok(sc0) => {
+                    with sc = sc0 {
+                        if not is_ok(Mist.apply_scene_to_world(read sc, inout world)) {
+                            init_ok = false
+                        }
+                    } close Mist.free_scene(take sc)
+                }
+                err(_) => {
+                    init_ok = false
+                }
+            }
+        }
+        if init_ok and is_ok(GameApp.init(inout app, inout world)) {
+            match Mist.parse_tape_bytes(read src.tape_raw) {
+                ok(tp0) => {
+                    with tape = tp0 {
+                        let tc = Mist.tape_tick_count(read tape)
+                        for t in 1 .. (target_tick +% 1) {
+                            let inp = Mist.tape_input_at(read tape, t)
+                            _ = Mist.advance_world_tick(inout world)
+                            GameApp.step(inout app, inout world, read inp)
+                            if div_tick < 0 and t <= tc {
+                                match Mist.world_digest_only_pure(read app, read world) {
+                                    ok(dg) => {
+                                        match Mist.tape_digest_at(read tape, t) {
+                                            ok(exp_d) => {
+                                                if not bytes_eq(read dg, read exp_d) {
+                                                    div_tick = t
+                                                }
+                                            }
+                                            err(_) => {
+                                            }
+                                        }
+                                    }
+                                    err(_) => {
+                                        div_tick = t
+                                    }
+                                }
+                            }
+                        }
+                        match Mist.world_digest_only_pure(read app, read world) {
+                            ok(final_d) => {
+                                if div_tick < 0 and bytes_eq(read final_d, read pin.playback.tick_digest_64) {
+                                    return PinReconstructOut { ok_flag: true, replay_status: "matched", first_divergence: -1, tick: target_tick, tick_digest_64: final_d, err_kind: MistError.Oom }
+                                }
+                                was_diverged = true
+                                if div_tick < 0 {
+                                    div_tick = target_tick
+                                }
+                            }
+                            err(_) => {
+                                was_diverged = true
+                                if div_tick < 0 {
+                                    div_tick = target_tick
+                                }
+                            }
+                        }
+                    } close Mist.free_tape(take tape)
+                }
+                err(_) => {
+                    was_diverged = true
+                }
+            }
+        } else {
+            was_diverged = true
+        }
+    }
+    if not src.has_snap {
+        return PinReconstructOut { ok_flag: false, replay_status: "missing_snapshot", first_divergence: div_tick, tick: target_tick, tick_digest_64: "", err_kind: MistError.SnapshotMismatch }
+    }
+    match Mist.restore_world_from_snap_pure(inout app, inout world, read src.snap_raw) {
+        err(e) => {
+            if Eq.eq(read e, read MistError.IncompatibleSchema) {
+                return PinReconstructOut { ok_flag: false, replay_status: "incompatible_schema", first_divergence: div_tick, tick: target_tick, tick_digest_64: "", err_kind: MistError.IncompatibleSchema }
+            }
+            return PinReconstructOut { ok_flag: false, replay_status: "snapshot_invalid", first_divergence: div_tick, tick: target_tick, tick_digest_64: "", err_kind: MistError.SnapshotMismatch }
+        }
+        ok(_) => {
+            match Mist.world_digest_only_pure(read app, read world) {
+                err(e) => {
+                    return PinReconstructOut { ok_flag: false, replay_status: "snapshot_invalid", first_divergence: div_tick, tick: target_tick, tick_digest_64: "", err_kind: e }
+                }
+                ok(rest_d) => {
+                    if was_diverged {
+                        return PinReconstructOut { ok_flag: true, replay_status: "diverged_from_tape", first_divergence: div_tick, tick: Mist.world_tick(read world), tick_digest_64: rest_d, err_kind: MistError.Oom }
+                    }
+                    return PinReconstructOut { ok_flag: true, replay_status: "snapshot_only", first_divergence: -1, tick: Mist.world_tick(read world), tick_digest_64: rest_d, err_kind: MistError.Oom }
+                }
+            }
+        }
+    }
+}
+
+pub fn load_model_into_play_cache(res: Int, workers: Int, use_cache: Bool, model_id: Int, mdl: read SdfModel, cache: inout PlayModelCache) -> Result(CachedBlobOut, MistError) with Files {
+    let cached = try map_err(ExportObj.load_or_extract_cached(".mist/cache", read mdl, res, workers, use_cache), map_export_err)
+    with mesh = ExportObj.take_cached_model(take cached) {
+        return map_err(PlayOps.cache_add_extracted(inout cache, model_id, read mesh), |_| => MistError.RenderFailed)
+    } close free_extracted_model(take mesh)
+}
+
+pub fn map_pins_err(e: PinsError) -> MistError {
+    match e {
+        PinsError.Oom => {
+            return MistError.Oom
+        }
+        PinsError.StaleRevision => {
+            return MistError.StaleRevision
+        }
+        PinsError.NotFound => {
+            return MistError.PinNotFound
+        }
+        PinsError.ControlBusy => {
+            return MistError.ControlBusy
+        }
+        PinsError.ReadOnly => {
+            return MistError.ReadOnly
+        }
+        _ => {
+            return MistError.Io
+        }
+    }
+}
+
+pub fn shot_prep_set_camera(p: inout ShotPrepOut, cam: SceneCamera) -> Unit {
+    p.camera = cam
+}
+
+pub fn shot_prep_camera(p: read ShotPrepOut) -> SceneCamera {
+    return p.camera
+}
+
+pub fn shot_prep_copy_lights(p: read ShotPrepOut) -> Result(List(SceneLight), MistError) {
+    var out = try map_err(list_new(SceneLight, 4), |_| => MistError.Oom)
+    let n = list_len(read p.lights)
+    for i in 0 .. n {
+        match list_get(read p.lights, i) {
+            ok(lg) => {
+                if not is_ok(list_push(inout out, lg)) {
+                    list_free(take out)
+                    return err(MistError.Oom)
+                }
+            }
+            err(_) => {
+            }
+        }
+    }
+    return ok(out)
+}
+
+pub fn shot_prep_encode_frame_packet(w: read World, c: read PlayModelCache, cam: SceneCamera, prep: read ShotPrepOut, vw: Int, vh: Int, tick: Int, seq: Int, srev: Int, pins_in: read List(PacketPinInput)) -> Result(Bytes, MistError) {
+    return map_err(PlayOps.encode_frame_packet(read w, read c, cam, read prep.lights, vw, vh, tick, seq, srev, read pins_in), |_| => MistError.RenderFailed)
+}
+
+pub fn pins_load_manifest() -> Result(PinManifest, MistError) with Files {
+    return map_err(Pins.load_manifest_file(), map_pins_err)
+}
+
+pub fn pins_free_manifest(m: take PinManifest) -> Unit {
+    Pins.free_manifest(take m)
+}
+
+pub fn pins_manifest_rev(m: read PinManifest) -> Int {
+    return Pins.manifest_rev(read m)
+}
+
+pub fn pins_manifest_next_pin_num(m: read PinManifest) -> Int {
+    return Pins.manifest_next_pin_num(read m)
+}
+
+pub fn pins_manifest_pin_count(m: read PinManifest) -> Int {
+    return Pins.manifest_pin_count(read m)
+}
+
+pub fn pins_manifest_pin_at(m: read PinManifest, idx: Int) -> Result(PinRecord, MistError) {
+    return map_err(Pins.manifest_pin_at(read m, idx), map_pins_err)
+}
+
+pub fn pins_manifest_find_pin(m: read PinManifest, pin_id: read Bytes) -> Result(PinRecord, MistError) {
+    return map_err(Pins.manifest_find_pin(read m, read pin_id), map_pins_err)
+}
+
+pub fn pins_format_pin_id(n: Int) -> Result(Bytes, MistError) {
+    return map_err(Pins.format_pin_id(n), map_pins_err)
+}
+
+pub fn pins_ensure_dir() -> Result(Unit, MistError) with Files {
+    return map_err(Pins.ensure_mist_pins_dir(), map_pins_err)
+}
+
+pub fn pins_stage_file(path: read Bytes, content: read Bytes) -> Result(Unit, MistError) with Files {
+    return map_err(Pins.stage_file_synced(read path, read content), map_pins_err)
+}
+
+pub fn pins_append_checked(m: inout PinManifest, rec: PinRecord, expected_rev: Int) -> Result(PinRecord, MistError) {
+    return map_err(Pins.append_pin_checked(inout m, rec, expected_rev), map_pins_err)
+}
+
+pub fn pins_resolve_checked(m: inout PinManifest, pin_id: read Bytes, res: PinResolution, expected_rev: Int) -> Result(PinRecord, MistError) {
+    return map_err(Pins.resolve_pin_checked(inout m, read pin_id, res, expected_rev), map_pins_err)
+}
+
+pub fn pins_save_atomic(m: read PinManifest) -> Result(Unit, MistError) with Files {
+    return map_err(Pins.save_manifest_atomic(read m), map_pins_err)
+}
+
+pub fn pins_write_control(info: read PlayControlInfo) -> Result(Unit, MistError) with Files {
+    return map_err(Pins.write_control_file(read info), map_pins_err)
+}
+
+pub fn pins_remove_control() -> Unit with Files {
+    Pins.remove_control_file()
+}
+
+pub fn pins_empty_model_review() -> PinModelReview {
+    return Pins.empty_model_review()
+}
+
+pub fn pins_empty_resolution() -> PinResolution {
+    return Pins.empty_resolution()
+}
+
+pub fn play_new_cache() -> Result(PlayModelCache, MistError) {
+    return map_err(PlayOps.new_model_cache(), |_| => MistError.Oom)
+}
+
+pub fn play_free_cache(c: take PlayModelCache) -> Unit {
+    PlayOps.free_model_cache(take c)
+}
+
+pub fn play_cache_recipe_sha(c: read PlayModelCache, mid: Int) -> Bytes {
+    return PlayOps.cache_model_recipe_sha(read c, mid)
+}
+
+pub fn play_cache_mesh_sha(c: read PlayModelCache, mid: Int) -> Bytes {
+    return PlayOps.cache_model_sha(read c, mid)
+}
+
+pub fn play_encode_frame_packet(w: read World, c: read PlayModelCache, cam: SceneCamera, lights: read List(SceneLight), vw: Int, vh: Int, tick: Int, seq: Int, srev: Int, pins_in: read List(PacketPinInput)) -> Result(Bytes, MistError) {
+    return map_err(PlayOps.encode_frame_packet(read w, read c, cam, read lights, vw, vh, tick, seq, srev, read pins_in), |_| => MistError.RenderFailed)
+}
+
+pub fn play_render_png(path: read Bytes, pkt: read Bytes, c: read PlayModelCache) -> Result(Bytes, MistError) with Files {
+    return map_err(PlayOps.render_packet_to_png_file(read path, read pkt, read c), |_| => MistError.RenderFailed)
+}
+
+pub fn play_pick_world(w: read World, c: read PlayModelCache, cam: SceneCamera, ux: Float64, uy: Float64, asp: Float64) -> Result(PickResult, MistError) {
+    return map_err(PlayOps.pick_world(read w, read c, cam, ux, uy, asp), |_| => MistError.CliUsage)
+}
+
+pub fn play_new_history() -> Result(PlayHistory, MistError) {
+    return map_err(PlayOps.new_play_history(), |_| => MistError.Oom)
+}
+
+pub fn play_free_history(h: take PlayHistory) -> Unit {
+    PlayOps.free_play_history(take h)
+}
+
+pub fn play_history_clear(h: inout PlayHistory) -> Unit {
+    PlayOps.history_clear(inout h)
+}
+
+pub fn play_history_len(h: read PlayHistory) -> Int {
+    return PlayOps.history_len(read h)
+}
+
+pub fn play_history_input_at(h: read PlayHistory, t: Int) -> TickInput {
+    return PlayOps.history_input_at(read h, t)
+}
+
+pub fn play_history_record_tick(h: inout PlayHistory, inp: TickInput, dig: read Bytes) -> Result(Unit, MistError) {
+    return map_err(PlayOps.history_record_tick(inout h, inp, read dig), |_| => MistError.Oom)
+}
+
+pub fn play_history_record_snap(h: inout PlayHistory, tick: Int, snap: read Bytes) -> Result(Unit, MistError) {
+    return map_err(PlayOps.history_record_snap(inout h, tick, read snap), |_| => MistError.Oom)
+}
+
+pub fn play_history_find_best_snap(h: read PlayHistory, tgt: Int) -> Int {
+    return PlayOps.history_find_best_snap(read h, tgt)
+}
+
+pub fn play_history_snap_at(h: read PlayHistory, idx: Int) -> Result(SnapEntry, MistError) {
+    return map_err(PlayOps.history_snap_at(read h, idx), |_| => MistError.CliUsage)
+}
+
+pub fn play_history_truncate_after(h: inout PlayHistory, keep: Int) -> Result(Unit, MistError) {
+    return map_err(PlayOps.history_truncate_after(inout h, keep), |_| => MistError.Oom)
+}
+
+pub fn play_write_history_tape(path: read Bytes, pid: read Bytes, sp: read Bytes, tc: Int, h: read PlayHistory, snap: read Bytes) -> Result(Unit, MistError) with Files {
+    return map_err(PlayOps.write_history_tape_file(read path, read pid, read sp, tc, read h, read snap), |_| => MistError.Io)
+}
+
+pub fn play_parse_ctrl(raw: read Bytes) -> Result(PlayCtrlReq, MistError) {
+    return map_err(PlayOps.parse_play_ctrl_json(read raw), |_| => MistError.CliUsage)
+}
+
+pub fn play_parse_pick(raw: read Bytes) -> Result(PickReq, MistError) {
+    return map_err(PlayOps.parse_pick_json(read raw), |_| => MistError.CliUsage)
+}
+
+pub fn play_parse_pin_create(raw: read Bytes) -> Result(PinCreateReq, MistError) {
+    return map_err(PlayOps.parse_pin_create_json(read raw), |_| => MistError.CliUsage)
+}
+
+pub fn play_parse_pin_resolve(raw: read Bytes) -> Result(PinResolveReq, MistError) {
+    return map_err(PlayOps.parse_pin_resolve_json(read raw), |_| => MistError.CliUsage)
+}
+
+pub fn play_encode_pick_resp(pr: read PickResult, tick: Int) -> Result(Bytes, MistError) {
+    return map_err(PlayOps.encode_pick_resp_json(read pr, tick), |_| => MistError.Oom)
+}
+
+pub fn play_encode_pin_envelope(rev: Int, rec: read PinRecord) -> Result(Bytes, MistError) {
+    return map_err(PlayOps.encode_pin_envelope_json(rev, read rec), |_| => MistError.Oom)
+}
+
+pub fn play_make_artifact_path(pid: read Bytes, suf: Slice(static)) -> Result(Bytes, MistError) {
+    return map_err(PlayOps.make_pin_artifact_path(read pid, suf), |_| => MistError.Oom)
+}
+
+pub fn play_target_from_pick(pr: read PickResult, ux: Float64, uy: Float64) -> Result(PinTarget, MistError) {
+    return map_err(PlayOps.pin_target_from_pick(read pr, ux, uy), |_| => MistError.Oom)
+}
+
+pub fn play_entity_model_id_by_key(w: read World, key: read Bytes) -> Int {
+    match Ecs.find_by_key(read w, read key) {
+        ok(eid) => {
+            match Ecs.get_meta(read w, eid) {
+                ok(em) => {
+                    return em.model_id
+                }
+                err(_) => {
+                    return 0
+                }
+            }
+        }
+        err(_) => {
+            return 0
+        }
+    }
+}
+
+pub fn srv_parse_origin(host: read Bytes, port: Int, po: read Bytes) -> Result(OriginInfo, MistError) {
+    return map_err(Server.parse_origin_config(read host, port, read po), |_| => MistError.CliUsage)
+}
+
+pub fn srv_gen_token_hex(n: Int) -> Result(Bytes, MistError) with Entropy {
+    return map_err(Server.generate_token_hex(n), |_| => MistError.Io)
+}
+
+pub fn srv_new_hub(max_c: Int, sname: read Bytes) -> Result(PlayHub, MistError) {
+    return map_err(Server.new_play_hub(max_c, read sname), |_| => MistError.Oom)
+}
+
+pub fn srv_free_hub(h: take PlayHub) -> Unit {
+    Server.free_play_hub(take h)
+}
+
+pub fn srv_hub_add_mesh_blob(h: inout PlayHub, mid: Int, sha: read Bytes, blob: read Bytes) -> Result(Unit, MistError) {
+    return map_err(Server.hub_add_mesh_blob(inout h, mid, read sha, read blob), |_| => MistError.Oom)
+}
+
+pub fn srv_hub_is_running(h: read PlayHub) -> Bool {
+    return Server.hub_is_running(read h)
+}
+
+pub fn srv_hub_pending_cmd_kind(h: read PlayHub) -> Int {
+    return Server.hub_pending_cmd_kind(read h)
+}
+
+pub fn srv_hub_cmd_payload(h: read PlayHub) -> Bytes {
+    return Server.hub_cmd_payload(read h)
+}
+
+pub fn srv_hub_finish_cmd(h: inout PlayHub, st: Int, body: read Bytes) -> Unit {
+    Server.hub_finish_cmd(inout h, st, read body)
+}
+
+pub fn srv_hub_next_input(h: read PlayHub, nt: Int) -> TickInput {
+    return Server.hub_next_input(read h, nt)
+}
+
+pub fn srv_hub_next_seq(h: read PlayHub) -> Int {
+    return Server.hub_next_seq(read h)
+}
+
+pub fn srv_hub_publish_frame(h: inout PlayHub, paused: Bool, pkt: read Bytes, seq: Int, tick: Int, dig: read Bytes, max_rec: Int) -> Unit {
+    Server.hub_publish_frame(inout h, paused, read pkt, seq, tick, read dig, max_rec)
+}
+
+pub fn srv_hub_publish_pkt_only(h: inout PlayHub, pkt: read Bytes, seq: Int) -> Unit {
+    Server.hub_publish_pkt_only(inout h, read pkt, seq)
+}
+
+pub fn srv_serve_play_loop(listener: read TcpListener, hub_c: Cown(PlayHub), cfg: ServerConfig) -> Unit with Net, Files, Clock {
+    Server.serve_play_loop(read listener, hub_c, cfg)
+}
+
+pub fn exec_pin_resolve_offline[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: read CliRequest) -> Result(CmdTextOut, MistError) with Env, Files {
+    if not Mist.env_flag_is_one("MIST_LOCK_HELD") {
+        return err(MistError.ReadOnly)
+    }
+    let build_id = Mist.env_opt_bytes("MIST_BUILD_ID", "")
+    with var m = try Mist.pins_load_manifest() {
+        if req.pin_expected_rev >= 0 and req.pin_expected_rev != Mist.pins_manifest_rev(read m) {
+            return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"stale_revision\"}" })
+        }
+        match Mist.pins_manifest_find_pin(read m, read req.pin_id) {
+            err(_) => {
+                return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"pin_not_found\"}" })
+            }
+            ok(pin) => {
+                let src = try Mist.load_pin_sources_io(read pin)
+                let recon = when (inout app_c, inout world_c) {
+                    yield Mist.reconstruct_pin_state_pure(inout app_c, inout world_c, read pin, read src)
+                }
+                if not recon.ok_flag {
+                    let ej = try Mist.format_pin_reconstruct_err_json(read recon.replay_status, recon.first_divergence)
+                    return ok(CmdTextOut { ok_flag: false, payload: ej })
+                }
+                let prep_res = when (read world_c) {
+                    yield Mist.collect_world_shot_prep(read world_c, src.has_scene, read src.scene_raw, read recon.tick_digest_64)
+                }
+                with prep = try prep_res {
+                    with var cache = try Mist.play_new_cache() {
+                        let umn = Mist.shot_prep_unique_model_count(read prep)
+                        for i in 0 .. umn {
+                            let mid = Mist.shot_prep_unique_model_at(read prep, i)
+                            let b_res = when (read app_c) {
+                                yield Mist.exec_build_model_pure(read app_c, mid)
+                            }
+                            with builder = try b_res {
+                                with mdl = try Mist.sdf_compile_model(read builder) {
+                                    _ = try Mist.load_model_into_play_cache(req.model_res, req.model_workers, not req.no_cache, mid, read mdl, inout cache)
+                                } close Mist.sdf_free_model(take mdl)
+                            } close Mist.free_sdf_builder(take builder)
+                        }
+                        try Mist.pins_ensure_dir()
+                        let after_path = try Mist.play_make_artifact_path(read pin.id, str_slice("_after.png"))
+                        let vw = pin.camera.viewport_w
+                        let vh = pin.camera.viewport_h
+                        let cam_use = pin.camera.cam
+                        with var empty_pins = try map_err(list_new(PacketPinInput, 1), |_| => MistError.Oom) {
+                            let pkt_res = when (read world_c) {
+                                yield Mist.shot_prep_encode_frame_packet(read world_c, read cache, cam_use, read prep, vw, vh, recon.tick, 1, 1, read empty_pins)
+                            }
+                            let pkt = try pkt_res
+                            _ = try Mist.play_render_png(read after_path, read pkt, read cache)
+                        } close list_free(take empty_pins)
+                        let rep_c = try map_err(bytes_clone(read req.pin_reply), |_| => MistError.Oom)
+                        let rstat_c = try map_err(bytes_clone(read recon.replay_status), |_| => MistError.Oom)
+                        let dig_c = try map_err(bytes_clone(read recon.tick_digest_64), |_| => MistError.Oom)
+                        let bld_c = try map_err(bytes_clone(read build_id), |_| => MistError.Oom)
+                        let res_rec = PinResolution { has_resolution: true, resolved_revision: bld_c, after_tick_digest_64: dig_c, first_divergence: recon.first_divergence, replay_status: rstat_c, reply: rep_c, after_screenshot: after_path }
+                        match Mist.pins_resolve_checked(inout m, read req.pin_id, res_rec, req.pin_expected_rev) {
+                            err(pe) => {
+                                if Eq.eq(read pe, read MistError.StaleRevision) {
+                                    return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"stale_revision\"}" })
+                                }
+                                return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"pin_resolve_failed\"}" })
+                            }
+                            ok(upd) => {
+                                try Mist.pins_save_atomic(read m)
+                                let out_js = try Mist.play_encode_pin_envelope(Mist.pins_manifest_rev(read m), read upd)
+                                return ok(CmdTextOut { ok_flag: true, payload: out_js })
+                            }
+                        }
+                    } close Mist.play_free_cache(take cache)
+                } close Mist.free_shot_prep(take prep)
+            }
+        }
+    } close Mist.pins_free_manifest(take m)
+}
+
+pub fn exec_inspect_with_pin[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: read CliRequest) -> Result(CmdTextOut, MistError) with Files {
+    with m = try Mist.pins_load_manifest() {
+        match Mist.pins_manifest_find_pin(read m, read req.pin_id) {
+            err(_) => {
+                return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"pin_not_found\"}" })
+            }
+            ok(pin) => {
+                let src = try Mist.load_pin_sources_io(read pin)
+                let recon = when (inout app_c, inout world_c) {
+                    yield Mist.reconstruct_pin_state_pure(inout app_c, inout world_c, read pin, read src)
+                }
+                if not recon.ok_flag {
+                    let ej = try Mist.format_pin_reconstruct_err_json(read recon.replay_status, recon.first_divergence)
+                    return ok(CmdTextOut { ok_flag: false, payload: ej })
+                }
+                let iout = when (read app_c, read world_c) {
+                    match Mist.new_visitor() {
+                        err(e) => {
+                            yield Mist.make_inspect_err_out(e)
+                        }
+                        ok(v0) => {
+                            with var vis = v0 {
+                                Mist.visitor_reset_capture(inout vis)
+                                Mist.visit_world(read world_c, inout vis)
+                                GameApp.visit_state(read app_c, inout vis)
+                                match Mist.visitor_error(read vis) {
+                                    err(e) => {
+                                        yield Mist.make_inspect_err_out(e)
+                                    }
+                                    ok(_) => {
+                                        let dig = Mist.visitor_finish_hex(read vis)
+                                        match Mist.encode_inspect_bytes(read vis, read req.inspect_target) {
+                                            ok(recs) => {
+                                                yield InspectExecOut { ok_flag: true, err_kind: MistError.Oom, tick: Mist.world_tick(read world_c), tick_digest_64: dig, records_json: recs }
+                                            }
+                                            err(e) => {
+                                                yield Mist.make_inspect_err_out(e)
+                                            }
+                                        }
+                                    }
+                                }
+                            } close Mist.free_visitor(take vis)
+                        }
+                    }
+                }
+                let js = try Mist.format_inspect_io(read req, read iout)
+                return ok(CmdTextOut { ok_flag: true, payload: js })
+            }
+        }
+    } close Mist.pins_free_manifest(take m)
+}
+
+pub fn exec_shot_with_pin[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: read CliRequest) -> Result(CmdTextOut, MistError) with Files {
+    with m = try Mist.pins_load_manifest() {
+        match Mist.pins_manifest_find_pin(read m, read req.pin_id) {
+            err(_) => {
+                return ok(CmdTextOut { ok_flag: false, payload: "{\"ok\":false,\"error\":\"pin_not_found\"}" })
+            }
+            ok(pin) => {
+                let src = try Mist.load_pin_sources_io(read pin)
+                let recon = when (inout app_c, inout world_c) {
+                    yield Mist.reconstruct_pin_state_pure(inout app_c, inout world_c, read pin, read src)
+                }
+                if not recon.ok_flag {
+                    let ej = try Mist.format_pin_reconstruct_err_json(read recon.replay_status, recon.first_divergence)
+                    return ok(CmdTextOut { ok_flag: false, payload: ej })
+                }
+                let prep_res = when (read world_c) {
+                    yield Mist.collect_world_shot_prep(read world_c, src.has_scene, read src.scene_raw, read recon.tick_digest_64)
+                }
+                with var prep = try prep_res {
+                    Mist.shot_prep_set_camera(inout prep, pin.camera.cam)
+                    with var atlas = try Mist.new_mesh_atlas() {
+                        with var insts = try map_err(list_new(PacketInstanceInput, 64), |_| => MistError.Oom) {
+                            let umn = Mist.shot_prep_unique_model_count(read prep)
+                            for i in 0 .. umn {
+                                let mid = Mist.shot_prep_unique_model_at(read prep, i)
+                                let b_res = when (read app_c) {
+                                    yield Mist.exec_build_model_pure(read app_c, mid)
+                                }
+                                with builder = try b_res {
+                                    with mdl = try Mist.sdf_compile_model(read builder) {
+                                        try Mist.load_model_into_shot_atlas(read req, mid, read mdl, read prep, inout atlas, inout insts)
+                                    } close Mist.sdf_free_model(take mdl)
+                                } close Mist.free_sdf_builder(take builder)
+                            }
+                            let js = try Mist.format_shot_io(read req, read prep, read atlas, read insts)
+                            return ok(CmdTextOut { ok_flag: true, payload: js })
+                        } close list_free(take insts)
+                    } close Mist.free_mesh_atlas(take atlas)
+                } close Mist.free_shot_prep(take prep)
+            }
+        }
+    } close Mist.pins_free_manifest(take m)
+}
+
+pub fn load_manifest_pin_anchors_io(out_pins: inout List(PacketPinInput)) -> Unit with Files {
+    list_clear(inout out_pins)
+    match Pins.load_manifest_file() {
+        ok(m0) => {
+            with m = m0 {
+                _ = PlayOps.build_pin_anchors_from_manifest(read m, inout out_pins)
+            } close Pins.free_manifest(take m)
+        }
+        err(_) => {
+        }
+    }
+}
+
+pub fn run_play_sim_fiber[G: GameApp](app_c: Cown(G), world_c: Cown(World), hub_c: Cown(PlayHub), cache_in: take PlayModelCache, hist_in: take PlayHistory, lights_in: take List(SceneLight), sim_cfg: read PlaySimConfig) -> Unit with Files, Clock {
+    with var cache = cache_in {
+        with var hist = hist_in {
+            with lights = lights_in {
+                match list_new(PacketPinInput, 32) {
+                    err(_) => {
+                    }
+                    ok(pa0) => {
+                        with var pin_anchors = pa0 {
+                            Mist.load_manifest_pin_anchors_io(inout pin_anchors)
+                            var prev_ms = clock_now_ms()
+                            var accum = 0
+                            var paused = false
+                            while true {
+                                let keep = when (read hub_c) {
+                                    yield Mist.srv_hub_is_running(read hub_c)
+                                }
+                                if not keep {
+                                    break
+                                }
+                                let pending_kind = when (read hub_c) {
+                                    yield Mist.srv_hub_pending_cmd_kind(read hub_c)
+                                }
+                                if pending_kind != HUB_CMD_NONE {
+                                    let payload = when (read hub_c) {
+                                        yield Mist.srv_hub_cmd_payload(read hub_c)
+                                    }
+                                    var r_status = 400
+                                    var r_body: Bytes = "{\"ok\":false,\"error\":\"bad_request\"}"
+                                    if pending_kind == HUB_CMD_PLAY_CTRL {
+                                        match Mist.play_parse_ctrl(read payload) {
+                                            err(_) => {
+                                                r_status = 400
+                                                r_body = "{\"ok\":false,\"error\":\"invalid_control\"}"
+                                            }
+                                            ok(creq) => {
+                                                if creq.action == PLAY_CTRL_PAUSE {
+                                                    paused = true
+                                                    accum = 0
+                                                } else if creq.action == PLAY_CTRL_RESUME {
+                                                    let cur_t = when (read world_c) {
+                                                        yield Mist.world_tick(read world_c)
+                                                    }
+                                                    _ = Mist.play_history_truncate_after(inout hist, cur_t)
+                                                    paused = false
+                                                    accum = 0
+                                                    prev_ms = clock_now_ms()
+                                                } else if creq.action == PLAY_CTRL_RESET {
+                                                    paused = true
+                                                    accum = 0
+                                                    match Mist.play_history_snap_at(read hist, 0) {
+                                                        ok(s0) => {
+                                                            let restored = when (inout app_c, inout world_c) {
+                                                                yield is_ok(Mist.restore_world_from_snap_pure(inout app_c, inout world_c, read s0.snap_json))
+                                                            }
+                                                            if restored {
+                                                                Mist.play_history_clear(inout hist)
+                                                                _ = Mist.play_history_record_snap(inout hist, 0, read s0.snap_json)
+                                                            }
+                                                        }
+                                                        err(_) => {
+                                                        }
+                                                    }
+                                                } else if creq.action == PLAY_CTRL_SEEK {
+                                                    paused = true
+                                                    accum = 0
+                                                    var tgt = creq.tick
+                                                    let hlen = Mist.play_history_len(read hist)
+                                                    if tgt < 0 {
+                                                        tgt = 0
+                                                    }
+                                                    if tgt > hlen {
+                                                        tgt = hlen
+                                                    }
+                                                    let sidx = Mist.play_history_find_best_snap(read hist, tgt)
+                                                    if sidx >= 0 {
+                                                        match Mist.play_history_snap_at(read hist, sidx) {
+                                                            ok(se) => {
+                                                                let base_t = se.tick
+                                                                let ok_r = when (inout app_c, inout world_c) {
+                                                                    yield is_ok(Mist.restore_world_from_snap_pure(inout app_c, inout world_c, read se.snap_json))
+                                                                }
+                                                                if ok_r {
+                                                                    for st in(base_t +% 1) .. (tgt +% 1) {
+                                                                        let hi = Mist.play_history_input_at(read hist, st)
+                                                                        when (inout app_c, inout world_c) {
+                                                                            _ = Mist.advance_world_tick(inout world_c)
+                                                                            GameApp.step(inout app_c, inout world_c, read hi)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                    }
+                                                } else if creq.action == PLAY_CTRL_STEP {
+                                                    paused = true
+                                                    accum = 0
+                                                    let cur_t0 = when (read world_c) {
+                                                        yield Mist.world_tick(read world_c)
+                                                    }
+                                                    _ = Mist.play_history_truncate_after(inout hist, cur_t0)
+                                                    for st_i in 0 .. creq.steps {
+                                                        let step_inp = when (read hub_c, read world_c) {
+                                                            let nt = Mist.world_tick(read world_c) +% 1
+                                                            yield Mist.srv_hub_next_input(read hub_c, nt)
+                                                        }
+                                                        let step_dig = when (inout app_c, inout world_c) {
+                                                            _ = Mist.advance_world_tick(inout world_c)
+                                                            GameApp.step(inout app_c, inout world_c, read step_inp)
+                                                            yield unwrap_or(Mist.world_digest_only_pure(read app_c, read world_c), "")
+                                                        }
+                                                        _ = Mist.play_history_record_tick(inout hist, step_inp, read step_dig)
+                                                        let nt_now = step_inp.seq
+                                                        if unwrap_or(rem_checked(nt_now, 60), 1) == 0 {
+                                                            let sn_r = when (read app_c, read world_c) {
+                                                                yield Mist.world_snapshot_and_digest_pure(read app_c, read world_c)
+                                                            }
+                                                            match sn_r {
+                                                                ok(so) => {
+                                                                    _ = Mist.play_history_record_snap(inout hist, so.tick, read so.snap_json)
+                                                                }
+                                                                err(_) => {
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let st_now = when (read app_c, read world_c) {
+                                                    let tk = Mist.world_tick(read world_c)
+                                                    let dg = unwrap_or(Mist.world_digest_only_pure(read app_c, read world_c), "")
+                                                    yield WorldSnapOut { tick: tk, tick_digest_64: dg, snap_json: "" }
+                                                }
+                                                let cur_seq = when (read hub_c) {
+                                                    yield Mist.srv_hub_next_seq(read hub_c)
+                                                }
+                                                let pkt_r = when (read world_c) {
+                                                    yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, st_now.tick, cur_seq, 1, read pin_anchors)
+                                                }
+                                                let hlen_now = Mist.play_history_len(read hist)
+                                                let p_flag = paused
+                                                match pkt_r {
+                                                    ok(pk) => {
+                                                        let tk_h = st_now.tick
+                                                        when (inout hub_c) {
+                                                            Mist.srv_hub_publish_frame(inout hub_c, p_flag, read pk, cur_seq, tk_h, read st_now.tick_digest_64, hlen_now)
+                                                        }
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                                r_status = 200
+                                                r_body = unwrap_or(Mist.format_play_ctrl_ok_json(st_now.tick, p_flag, hlen_now, read st_now.tick_digest_64), "{\"ok\":true}")
+                                            }
+                                        }
+                                    } else if pending_kind == HUB_CMD_PICK {
+                                        match Mist.play_parse_pick(read payload) {
+                                            err(_) => {
+                                                r_status = 400
+                                                r_body = "{\"ok\":false,\"error\":\"invalid_pick\"}"
+                                            }
+                                            ok(pkreq) => {
+                                                let asp = int_to_float(pkreq.viewport_w) / int_to_float(pkreq.viewport_h)
+                                                let tk_p = when (read world_c) {
+                                                    yield Mist.world_tick(read world_c)
+                                                }
+                                                let pres = when (read world_c) {
+                                                    yield Mist.play_pick_world(read world_c, read cache, sim_cfg.cam, pkreq.uv_x, pkreq.uv_y, asp)
+                                                }
+                                                match pres {
+                                                    ok(pr) => {
+                                                        r_status = 200
+                                                        r_body = unwrap_or(Mist.play_encode_pick_resp(read pr, tk_p), "{\"ok\":false}")
+                                                    }
+                                                    err(_) => {
+                                                        r_status = 400
+                                                        r_body = "{\"ok\":false,\"error\":\"pick_failed\"}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if pending_kind == HUB_CMD_PIN_CREATE {
+                                        if sim_cfg.read_only {
+                                            r_status = 403
+                                            r_body = "{\"ok\":false,\"error\":\"read_only\"}"
+                                        } else {
+                                            match Mist.play_parse_pin_create(read payload) {
+                                                err(_) => {
+                                                    r_status = 400
+                                                    r_body = "{\"ok\":false,\"error\":\"invalid_pin_request\"}"
+                                                }
+                                                ok(pcreq) => {
+                                                    match Mist.pins_load_manifest() {
+                                                        err(_) => {
+                                                            r_status = 500
+                                                            r_body = "{\"ok\":false,\"error\":\"manifest_read_failed\"}"
+                                                        }
+                                                        ok(m0) => {
+                                                            with var m = m0 {
+                                                                var handled_dup = false
+                                                                if bytes_len(read pcreq.idempotency_key) > 0 {
+                                                                    let pcnt = Mist.pins_manifest_pin_count(read m)
+                                                                    for di in 0 .. pcnt {
+                                                                        match Mist.pins_manifest_pin_at(read m, di) {
+                                                                            ok(ex) => {
+                                                                                if bytes_eq(read ex.idempotency_key, read pcreq.idempotency_key) {
+                                                                                    r_status = 200
+                                                                                    r_body = unwrap_or(Mist.play_encode_pin_envelope(Mist.pins_manifest_rev(read m), read ex), "{\"ok\":true}")
+                                                                                    handled_dup = true
+                                                                                    break
+                                                                                }
+                                                                            }
+                                                                            err(_) => {
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if not handled_dup {
+                                                                    if pcreq.expected_rev >= 0 and pcreq.expected_rev != Mist.pins_manifest_rev(read m) {
+                                                                        r_status = 409
+                                                                        r_body = "{\"ok\":false,\"error\":\"stale_revision\"}"
+                                                                    } else {
+                                                                        match Mist.pins_format_pin_id(Mist.pins_manifest_next_pin_num(read m)) {
+                                                                            err(_) => {
+                                                                                r_status = 500
+                                                                                r_body = "{\"ok\":false,\"error\":\"oom\"}"
+                                                                            }
+                                                                            ok(pin_id) => {
+                                                                                let asp = int_to_float(pcreq.viewport_w) / int_to_float(pcreq.viewport_h)
+                                                                                let pres = when (read world_c) {
+                                                                                    yield Mist.play_pick_world(read world_c, read cache, sim_cfg.cam, pcreq.uv_x, pcreq.uv_y, asp)
+                                                                                }
+                                                                                let snap_r = when (read app_c, read world_c) {
+                                                                                    yield Mist.world_snapshot_and_digest_pure(read app_c, read world_c)
+                                                                                }
+                                                                                match pres {
+                                                                                    err(_) => {
+                                                                                        r_status = 400
+                                                                                        r_body = "{\"ok\":false,\"error\":\"pick_failed\"}"
+                                                                                    }
+                                                                                    ok(pr) => {
+                                                                                        match snap_r {
+                                                                                            err(_) => {
+                                                                                                r_status = 500
+                                                                                                r_body = "{\"ok\":false,\"error\":\"snapshot_failed\"}"
+                                                                                            }
+                                                                                            ok(so) => {
+                                                                                                let hit_mid = when (read world_c) {
+                                                                                                    if pr.hit {
+                                                                                                        yield Mist.play_entity_model_id_by_key(read world_c, read pr.entity)
+                                                                                                    } else {
+                                                                                                        yield 0
+                                                                                                    }
+                                                                                                }
+                                                                                                let rsha = Mist.play_cache_recipe_sha(read cache, hit_mid)
+                                                                                                let msha = Mist.play_cache_mesh_sha(read cache, hit_mid)
+                                                                                                if is_ok(Mist.pins_ensure_dir()) {
+                                                                                                    let snap_p = unwrap_or(Mist.play_make_artifact_path(read pin_id, str_slice(".snap.json")), "")
+                                                                                                    let tape_p = unwrap_or(Mist.play_make_artifact_path(read pin_id, str_slice(".tape.json")), "")
+                                                                                                    let before_p = unwrap_or(Mist.play_make_artifact_path(read pin_id, str_slice("_before.png")), "")
+                                                                                                    let ok_s1 = is_ok(Mist.pins_stage_file(read snap_p, read so.snap_json))
+                                                                                                    let ok_s2 = is_ok(Mist.play_write_history_tape(read tape_p, read pin_id, read sim_cfg.scene_path, so.tick, read hist, read so.snap_json))
+                                                                                                    var ok_s3 = false
+                                                                                                    match list_new(PacketPinInput, 1) {
+                                                                                                        ok(ep0) => {
+                                                                                                            with ep = ep0 {
+                                                                                                                let bp_r = when (read world_c) {
+                                                                                                                    yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, pcreq.viewport_w, pcreq.viewport_h, so.tick, 1, 1, read ep)
+                                                                                                                }
+                                                                                                                match bp_r {
+                                                                                                                    ok(bpkt) => {
+                                                                                                                        ok_s3 = is_ok(Mist.play_render_png(read before_p, read bpkt, read cache))
+                                                                                                                    }
+                                                                                                                    err(_) => {
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            } close list_free(take ep)
+                                                                                                        }
+                                                                                                        err(_) => {
+                                                                                                        }
+                                                                                                    }
+                                                                                                    if ok_s1 and ok_s2 and ok_s3 {
+                                                                                                        match Mist.play_target_from_pick(read pr, pcreq.uv_x, pcreq.uv_y) {
+                                                                                                            ok(tgt) => {
+                                                                                                                let rec = PinRecord { schema_version: PINS_SCHEMA_VERSION, id: pin_id, mode: unwrap_or(bytes_clone(read pr.mode), "scene"), status: "open", revisions: PinRevisions { state_schema_version: STATE_SCHEMA_VERSION, game_build_sha256: unwrap_or(bytes_clone(read sim_cfg.build_id), ""), scene_sha256: unwrap_or(bytes_clone(read sim_cfg.scene_sha256), ""), recipe_sha256: rsha, mesh_sha256: msha }, playback: PinPlayback { has_playback: true, tick: so.tick, tick_digest_64: so.tick_digest_64, replay_path: tape_p, snapshot_path: snap_p, scene_path: unwrap_or(bytes_clone(read sim_cfg.scene_path), "") }, model_review: Mist.pins_empty_model_review(), target: tgt, camera: PinCamera { cam: sim_cfg.cam, viewport_w: pcreq.viewport_w, viewport_h: pcreq.viewport_h }, note: pcreq.note, before_screenshot: before_p, idempotency_key: pcreq.idempotency_key, resolution: Mist.pins_empty_resolution() }
+                                                                                                                match Mist.pins_append_checked(inout m, rec, pcreq.expected_rev) {
+                                                                                                                    ok(saved) => {
+                                                                                                                        if is_ok(Mist.pins_save_atomic(read m)) {
+                                                                                                                            Mist.load_manifest_pin_anchors_io(inout pin_anchors)
+                                                                                                                            let cur_seq = when (read hub_c) {
+                                                                                                                                yield Mist.srv_hub_next_seq(read hub_c)
+                                                                                                                            }
+                                                                                                                            let upk = when (read world_c) {
+                                                                                                                                yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, so.tick, cur_seq, 1, read pin_anchors)
+                                                                                                                            }
+                                                                                                                            match upk {
+                                                                                                                                ok(pk) => {
+                                                                                                                                    when (inout hub_c) {
+                                                                                                                                        Mist.srv_hub_publish_pkt_only(inout hub_c, read pk, cur_seq)
+                                                                                                                                    }
+                                                                                                                                }
+                                                                                                                                err(_) => {
+                                                                                                                                }
+                                                                                                                            }
+                                                                                                                            r_status = 200
+                                                                                                                            r_body = unwrap_or(Mist.play_encode_pin_envelope(Mist.pins_manifest_rev(read m), read saved), "{\"ok\":true}")
+                                                                                                                        } else {
+                                                                                                                            r_status = 500
+                                                                                                                            r_body = "{\"ok\":false,\"error\":\"manifest_save_failed\"}"
+                                                                                                                        }
+                                                                                                                    }
+                                                                                                                    err(_) => {
+                                                                                                                        r_status = 409
+                                                                                                                        r_body = "{\"ok\":false,\"error\":\"stale_revision\"}"
+                                                                                                                    }
+                                                                                                                }
+                                                                                                            }
+                                                                                                            err(_) => {
+                                                                                                                r_status = 500
+                                                                                                                r_body = "{\"ok\":false,\"error\":\"oom\"}"
+                                                                                                            }
+                                                                                                        }
+                                                                                                    } else {
+                                                                                                        r_status = 500
+                                                                                                        r_body = "{\"ok\":false,\"error\":\"artifact_stage_failed\"}"
+                                                                                                    }
+                                                                                                } else {
+                                                                                                    r_status = 500
+                                                                                                    r_body = "{\"ok\":false,\"error\":\"pins_dir_failed\"}"
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } close Mist.pins_free_manifest(take m)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if pending_kind == HUB_CMD_PIN_RESOLVE {
+                                        if sim_cfg.read_only {
+                                            r_status = 403
+                                            r_body = "{\"ok\":false,\"error\":\"read_only\"}"
+                                        } else {
+                                            match Mist.play_parse_pin_resolve(read payload) {
+                                                err(_) => {
+                                                    r_status = 400
+                                                    r_body = "{\"ok\":false,\"error\":\"invalid_resolve_request\"}"
+                                                }
+                                                ok(rreq) => {
+                                                    match Mist.pins_load_manifest() {
+                                                        err(_) => {
+                                                            r_status = 500
+                                                            r_body = "{\"ok\":false,\"error\":\"manifest_read_failed\"}"
+                                                        }
+                                                        ok(m0) => {
+                                                            with var m = m0 {
+                                                                if rreq.expected_rev >= 0 and rreq.expected_rev != Mist.pins_manifest_rev(read m) {
+                                                                    r_status = 409
+                                                                    r_body = "{\"ok\":false,\"error\":\"stale_revision\"}"
+                                                                } else {
+                                                                    match Mist.pins_manifest_find_pin(read m, read rreq.pin_id) {
+                                                                        err(_) => {
+                                                                            r_status = 404
+                                                                            r_body = "{\"ok\":false,\"error\":\"pin_not_found\"}"
+                                                                        }
+                                                                        ok(pin) => {
+                                                                            let live_snap_r = when (read app_c, read world_c) {
+                                                                                yield Mist.world_snapshot_and_digest_pure(read app_c, read world_c)
+                                                                            }
+                                                                            match live_snap_r {
+                                                                                err(_) => {
+                                                                                    r_status = 500
+                                                                                    r_body = "{\"ok\":false,\"error\":\"live_snap_failed\"}"
+                                                                                }
+                                                                                ok(live_so) => {
+                                                                                    match Mist.load_pin_sources_io(read pin) {
+                                                                                        err(_) => {
+                                                                                            r_status = 500
+                                                                                            r_body = "{\"ok\":false,\"error\":\"io_failed\"}"
+                                                                                        }
+                                                                                        ok(src) => {
+                                                                                            let recon = when (inout app_c, inout world_c) {
+                                                                                                yield Mist.reconstruct_pin_state_pure(inout app_c, inout world_c, read pin, read src)
+                                                                                            }
+                                                                                            if not recon.ok_flag {
+                                                                                                r_status = 422
+                                                                                                r_body = unwrap_or(Mist.format_pin_reconstruct_err_json(read recon.replay_status, recon.first_divergence), "{\"ok\":false}")
+                                                                                            } else {
+                                                                                                _ = Mist.pins_ensure_dir()
+                                                                                                let after_p = unwrap_or(Mist.play_make_artifact_path(read pin.id, str_slice("_after.png")), "")
+                                                                                                var png_ok = false
+                                                                                                match list_new(PacketPinInput, 1) {
+                                                                                                    ok(ep0) => {
+                                                                                                        with ep = ep0 {
+                                                                                                            let ap_r = when (read world_c) {
+                                                                                                                yield Mist.play_encode_frame_packet(read world_c, read cache, pin.camera.cam, read lights, pin.camera.viewport_w, pin.camera.viewport_h, recon.tick, 1, 1, read ep)
+                                                                                                            }
+                                                                                                            match ap_r {
+                                                                                                                ok(apkt) => {
+                                                                                                                    png_ok = is_ok(Mist.play_render_png(read after_p, read apkt, read cache))
+                                                                                                                }
+                                                                                                                err(_) => {
+                                                                                                                }
+                                                                                                            }
+                                                                                                        } close list_free(take ep)
+                                                                                                    }
+                                                                                                    err(_) => {
+                                                                                                    }
+                                                                                                }
+                                                                                                if png_ok {
+                                                                                                    let res_rec = PinResolution { has_resolution: true, resolved_revision: unwrap_or(bytes_clone(read sim_cfg.build_id), ""), after_tick_digest_64: recon.tick_digest_64, first_divergence: recon.first_divergence, replay_status: recon.replay_status, reply: rreq.reply, after_screenshot: after_p }
+                                                                                                    match Mist.pins_resolve_checked(inout m, read rreq.pin_id, res_rec, rreq.expected_rev) {
+                                                                                                        ok(upd) => {
+                                                                                                            if is_ok(Mist.pins_save_atomic(read m)) {
+                                                                                                                Mist.load_manifest_pin_anchors_io(inout pin_anchors)
+                                                                                                                r_status = 200
+                                                                                                                r_body = unwrap_or(Mist.play_encode_pin_envelope(Mist.pins_manifest_rev(read m), read upd), "{\"ok\":true}")
+                                                                                                            } else {
+                                                                                                                r_status = 500
+                                                                                                                r_body = "{\"ok\":false,\"error\":\"manifest_save_failed\"}"
+                                                                                                            }
+                                                                                                        }
+                                                                                                        err(_) => {
+                                                                                                            r_status = 409
+                                                                                                            r_body = "{\"ok\":false,\"error\":\"stale_revision\"}"
+                                                                                                        }
+                                                                                                    }
+                                                                                                } else {
+                                                                                                    r_status = 500
+                                                                                                    r_body = "{\"ok\":false,\"error\":\"render_failed\"}"
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                    when (inout app_c, inout world_c) {
+                                                                                        _ = Mist.restore_world_from_snap_pure(inout app_c, inout world_c, read live_so.snap_json)
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } close Mist.pins_free_manifest(take m)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let fs = r_status
+                                    let fb = r_body
+                                    when (inout hub_c) {
+                                        Mist.srv_hub_finish_cmd(inout hub_c, fs, read fb)
+                                    }
+                                }
+                                let now_ms = clock_now_ms()
+                                var delta_ms = now_ms -% prev_ms
+                                prev_ms = now_ms
+                                if delta_ms < 0 {
+                                    delta_ms = 0
+                                }
+                                if delta_ms > 250 {
+                                    delta_ms = 250
+                                }
+                                if not paused {
+                                    accum = accum +% (delta_ms *% FIXED_TICK_HZ)
+                                    var stepped = 0
+                                    while accum >= 1000 and stepped < 4 {
+                                        let step_inp = when (read hub_c, read world_c) {
+                                            let nt = Mist.world_tick(read world_c) +% 1
+                                            yield Mist.srv_hub_next_input(read hub_c, nt)
+                                        }
+                                        let step_dig = when (inout app_c, inout world_c) {
+                                            _ = Mist.advance_world_tick(inout world_c)
+                                            GameApp.step(inout app_c, inout world_c, read step_inp)
+                                            yield unwrap_or(Mist.world_digest_only_pure(read app_c, read world_c), "")
+                                        }
+                                        _ = Mist.play_history_record_tick(inout hist, step_inp, read step_dig)
+                                        if unwrap_or(rem_checked(step_inp.seq, 60), 1) == 0 {
+                                            let sn_r = when (read app_c, read world_c) {
+                                                yield Mist.world_snapshot_and_digest_pure(read app_c, read world_c)
+                                            }
+                                            match sn_r {
+                                                ok(so) => {
+                                                    _ = Mist.play_history_record_snap(inout hist, so.tick, read so.snap_json)
+                                                }
+                                                err(_) => {
+                                                }
+                                            }
+                                        }
+                                        accum = accum -% 1000
+                                        stepped = stepped +% 1
+                                    }
+                                    if accum >= 4000 {
+                                        accum = 0
+                                    }
+                                    if stepped > 0 {
+                                        let st_now = when (read app_c, read world_c) {
+                                            let tk = Mist.world_tick(read world_c)
+                                            let dg = unwrap_or(Mist.world_digest_only_pure(read app_c, read world_c), "")
+                                            yield WorldSnapOut { tick: tk, tick_digest_64: dg, snap_json: "" }
+                                        }
+                                        let cur_seq = when (read hub_c) {
+                                            yield Mist.srv_hub_next_seq(read hub_c)
+                                        }
+                                        let pkt_r = when (read world_c) {
+                                            yield Mist.play_encode_frame_packet(read world_c, read cache, sim_cfg.cam, read lights, sim_cfg.viewport_w, sim_cfg.viewport_h, st_now.tick, cur_seq, 1, read pin_anchors)
+                                        }
+                                        let hlen_now = Mist.play_history_len(read hist)
+                                        match pkt_r {
+                                            ok(pk) => {
+                                                let tk_h = st_now.tick
+                                                when (inout hub_c) {
+                                                    Mist.srv_hub_publish_frame(inout hub_c, false, read pk, cur_seq, tk_h, read st_now.tick_digest_64, hlen_now)
+                                                }
+                                            }
+                                            err(_) => {
+                                            }
+                                        }
+                                    }
+                                }
+                                _ = clock_sleep_ms(4)
+                            }
+                        } close list_free(take pin_anchors)
+                    }
+                }
+            } close list_free(take lights)
+        } close Mist.play_free_history(take hist)
+    } close Mist.play_free_cache(take cache)
+}
+
+pub fn init_play_world_pure[G: GameApp](app: inout G, world: inout World, has_scene: Bool, scene_raw: read Bytes) -> Result(Unit, MistError) {
+    Mist.reset_world(inout world, 1)
+    if has_scene {
+        with sc = try Mist.parse_scene_bytes(read scene_raw) {
+            try Mist.apply_scene_to_world(read sc, inout world)
+        } close Mist.free_scene(take sc)
+    }
+    return GameApp.init(inout app, inout world)
+}
+
+pub fn exec_play_mode[G: GameApp](app_c: Cown(G), world_c: Cown(World), req: read CliRequest) -> Result(Int, MistError) with Env, Stdio, Files, Clock, Net, Entropy {
+    if bytes_len(read req.public_origin) == 0 and (bytes_eq(read req.play_host, "0.0.0.0") or bytes_eq(read req.play_host, "::")) {
+        return err(MistError.CliUsage)
+    }
+    let read_only = not Mist.env_flag_is_one("MIST_LOCK_HELD")
+    let build_id = Mist.env_opt_bytes("MIST_BUILD_ID", "")
+    var web_dir_use = unwrap_or(bytes_clone(read req.web_dir), "")
+    if bytes_len(read web_dir_use) == 0 {
+        web_dir_use = Mist.env_opt_bytes("MIST_WEB_DIR", "engine/web")
+    }
+    let init_ok = when (inout app_c, inout world_c) {
+        yield Mist.init_play_world_pure(inout app_c, inout world_c, req.has_scene, read req.scene_raw)
+    }
+    try init_ok
+    let snap0_r = when (read app_c, read world_c) {
+        yield Mist.world_snapshot_and_digest_pure(read app_c, read world_c)
+    }
+    let snap0 = try snap0_r
+    let scene_meta = try Mist.get_scene_name_and_sha(req.has_scene, read req.scene_raw, read req.scene_path)
+    let prep_r = when (read world_c) {
+        yield Mist.collect_world_shot_prep(read world_c, req.has_scene, read req.scene_raw, read snap0.tick_digest_64)
+    }
+    with prep = try prep_r {
+        with listener = try map_err(tcp_listen_addr(read req.play_host, req.play_port), |_| => MistError.Io) {
+            let actual_port = tcp_local_port(read listener)
+            let oi = try Mist.srv_parse_origin(read req.play_host, actual_port, read req.public_origin)
+            let sess_tok = try Mist.srv_gen_token_hex(16)
+            let ctrl_tok = try Mist.srv_gen_token_hex(16)
+            let h0 = try Mist.srv_new_hub(DEFAULT_MAX_CLIENTS, read scene_meta.blob)
+            with cown hub_c = h0 {
+                var cache = try Mist.play_new_cache()
+                let umn = Mist.shot_prep_unique_model_count(read prep)
+                for i in 0 .. umn {
+                    let mid = Mist.shot_prep_unique_model_at(read prep, i)
+                    let b_res = when (read app_c) {
+                        yield Mist.exec_build_model_pure(read app_c, mid)
+                    }
+                    match b_res {
+                        err(e) => {
+                            Mist.play_free_cache(take cache)
+                            return err(e)
+                        }
+                        ok(b0) => {
+                            with builder = b0 {
+                                match Mist.sdf_compile_model(read builder) {
+                                    err(e) => {
+                                        Mist.play_free_cache(take cache)
+                                        return err(e)
+                                    }
+                                    ok(m0) => {
+                                        with mdl = m0 {
+                                            match Mist.load_model_into_play_cache(req.model_res, req.model_workers, not req.no_cache, mid, read mdl, inout cache) {
+                                                err(e) => {
+                                                    Mist.play_free_cache(take cache)
+                                                    return err(e)
+                                                }
+                                                ok(bo) => {
+                                                    when (inout hub_c) {
+                                                        _ = Mist.srv_hub_add_mesh_blob(inout hub_c, mid, read bo.mesh_sha256, read bo.blob)
+                                                    }
+                                                }
+                                            }
+                                        } close Mist.sdf_free_model(take mdl)
+                                    }
+                                }
+                            } close Mist.free_sdf_builder(take builder)
+                        }
+                    }
+                }
+                match Mist.play_new_history() {
+                    err(_) => {
+                        Mist.play_free_cache(take cache)
+                        return err(MistError.Oom)
+                    }
+                    ok(hv) => {
+                        var hist = hv
+                        _ = Mist.play_history_record_snap(inout hist, 0, read snap0.snap_json)
+                        match Mist.shot_prep_copy_lights(read prep) {
+                            err(_) => {
+                                Mist.play_free_history(take hist)
+                                Mist.play_free_cache(take cache)
+                                return err(MistError.Oom)
+                            }
+                            ok(lv) => {
+                                var lights_copy = lv
+                                let play_cam = Mist.shot_prep_camera(read prep)
+                                match list_new(PacketPinInput, 32) {
+                                    err(_) => {
+                                        list_free(take lights_copy)
+                                        Mist.play_free_history(take hist)
+                                        Mist.play_free_cache(take cache)
+                                        return err(MistError.Oom)
+                                    }
+                                    ok(pv) => {
+                                        with var init_pins = pv {
+                                            Mist.load_manifest_pin_anchors_io(inout init_pins)
+                                            let pkt0_r = when (read world_c) {
+                                                yield Mist.play_encode_frame_packet(read world_c, read cache, play_cam, read lights_copy, req.shot_w, req.shot_h, 0, 1, 1, read init_pins)
+                                            }
+                                            match pkt0_r {
+                                                ok(pk0) => {
+                                                    when (inout hub_c) {
+                                                        Mist.srv_hub_publish_frame(inout hub_c, false, read pk0, 1, 0, read snap0.tick_digest_64, 0)
+                                                    }
+                                                }
+                                                err(_) => {
+                                                }
+                                            }
+                                        } close list_free(take init_pins)
+                                    }
+                                }
+                                if not read_only {
+                                    let cinfo = PlayControlInfo { port: actual_port, token: unwrap_or(bytes_clone(read ctrl_tok), ""), public_origin: unwrap_or(bytes_clone(read oi.public_origin), "") }
+                                    match Mist.pins_write_control(read cinfo) {
+                                        ok(_) => {
+                                        }
+                                        err(_) => {
+                                            list_free(take lights_copy)
+                                            Mist.play_free_history(take hist)
+                                            Mist.play_free_cache(take cache)
+                                            return err(MistError.Io)
+                                        }
+                                    }
+                                }
+                                let banner_r = Mist.format_play_startup_line(req.as_json, read req.play_host, actual_port, read oi.public_origin, read sess_tok, read_only, read scene_meta.blob)
+                                match banner_r {
+                                    ok(bn) => {
+                                        _ = Mist.write_stdout_checked(read bn)
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                                let srv_cfg = ServerConfig { host: unwrap_or(bytes_clone(read req.play_host), "127.0.0.1"), port: actual_port, public_origin: oi.public_origin, expected_host: oi.expected_host, is_https: oi.is_https, web_dir_path: web_dir_use, session_token: sess_tok, control_token: ctrl_tok, read_only: read_only, max_clients: DEFAULT_MAX_CLIENTS, ws_send_timeout_ms: req.ws_send_timeout_ms }
+                                let sim_cfg = PlaySimConfig { scene_path: unwrap_or(bytes_clone(read req.scene_path), ""), scene_sha256: scene_meta.mesh_sha256, build_id: build_id, cam: play_cam, viewport_w: req.shot_w, viewport_h: req.shot_h, read_only: read_only, model_res: req.model_res, model_workers: req.model_workers }
+                                scope {
+                                    spawn [app_c, world_c, hub_c, take cache, take hist, take lights_copy, sim_cfg] {
+                                        Mist.run_play_sim_fiber(app_c, world_c, hub_c, take cache, take hist, take lights_copy, read sim_cfg)
+                                    }
+                                    Mist.srv_serve_play_loop(read listener, hub_c, srv_cfg)
+                                }
+                                if not read_only {
+                                    Mist.pins_remove_control()
+                                }
+                                return ok(0)
+                            }
+                        }
+                    }
+                }
+            } close Mist.srv_free_hub(take hub_c)
+        } close tcp_close_listener(take listener)
+    } close Mist.free_shot_prep(take prep)
+}
+
 pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with Env, Stdio, Files, Clock, Net, Entropy {
     with cown app_c = app {
         let w0 = try Mist.new_world()
@@ -2100,6 +3687,16 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                 return Mist.finish_step_io(read req, read out)
             }
             if req.kind == CMD_INSPECT {
+                if bytes_len(read req.pin_id) > 0 {
+                    let pout = try Mist.exec_inspect_with_pin(app_c, world_c, read req)
+                    if not Mist.write_stdout_checked(read pout.payload) {
+                        return ok(1)
+                    }
+                    if pout.ok_flag {
+                        return ok(0)
+                    }
+                    return ok(1)
+                }
                 let out = when (inout app_c, inout world_c) {
                     yield Mist.exec_inspect_pure(inout app_c, inout world_c, read req)
                 }
@@ -2142,6 +3739,16 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                 } close Mist.free_sdf_builder(take builder)
             }
             if req.kind == CMD_SHOT {
+                if bytes_len(read req.pin_id) > 0 {
+                    let pout = try Mist.exec_shot_with_pin(app_c, world_c, read req)
+                    if not Mist.write_stdout_checked(read pout.payload) {
+                        return ok(1)
+                    }
+                    if pout.ok_flag {
+                        return ok(0)
+                    }
+                    return ok(1)
+                }
                 let prep_res = when (inout app_c, inout world_c) {
                     yield Mist.exec_shot_prep_pure(inout app_c, inout world_c, read req)
                 }
@@ -2164,6 +3771,49 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                         } close list_free(take insts)
                     } close Mist.free_mesh_atlas(take atlas)
                 } close Mist.free_shot_prep(take prep)
+            }
+            if req.kind == CMD_PLAY {
+                return Mist.exec_play_mode(app_c, world_c, read req)
+            }
+            if req.kind == CMD_PINS_LIST {
+                let pout = try Mist.exec_pins_list_io(read req.pin_status_filter)
+                if not Mist.write_stdout_checked(read pout.payload) {
+                    return ok(1)
+                }
+                if pout.ok_flag {
+                    return ok(0)
+                }
+                return ok(1)
+            }
+            if req.kind == CMD_PINS_SHOW {
+                let pout = try Mist.exec_pins_show_io(read req.pin_id)
+                if not Mist.write_stdout_checked(read pout.payload) {
+                    return ok(1)
+                }
+                if pout.ok_flag {
+                    return ok(0)
+                }
+                return ok(1)
+            }
+            if req.kind == CMD_PINS_RESOLVE {
+                if Mist.env_flag_is_one("MIST_CONTROL_DELEGATE") {
+                    let pout = try Mist.delegate_pin_resolve_io(read req)
+                    if not Mist.write_stdout_checked(read pout.payload) {
+                        return ok(1)
+                    }
+                    if pout.ok_flag {
+                        return ok(0)
+                    }
+                    return ok(1)
+                }
+                let pout = try Mist.exec_pin_resolve_offline(app_c, world_c, read req)
+                if not Mist.write_stdout_checked(read pout.payload) {
+                    return ok(1)
+                }
+                if pout.ok_flag {
+                    return ok(0)
+                }
+                return ok(1)
             }
             if req.kind == CMD_MCP {
                 while true {
@@ -2223,16 +3873,29 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                                             }
                                         }
                                     } else if act.req.kind == CMD_INSPECT {
-                                        let out = when (inout app_c, inout world_c) {
-                                            yield Mist.exec_inspect_pure(inout app_c, inout world_c, read act.req)
-                                        }
-                                        match Mist.format_inspect_io(read act.req, read out) {
-                                            ok(s) => {
-                                                payload = s
+                                        if bytes_len(read act.req.pin_id) > 0 {
+                                            match Mist.exec_inspect_with_pin(app_c, world_c, read act.req) {
+                                                ok(res) => {
+                                                    payload = res.payload
+                                                    is_err = not res.ok_flag
+                                                }
+                                                err(e) => {
+                                                    payload = try Mist.format_mist_error_json(read e)
+                                                    is_err = true
+                                                }
                                             }
-                                            err(e) => {
-                                                payload = try Mist.format_mist_error_json(read e)
-                                                is_err = true
+                                        } else {
+                                            let out = when (inout app_c, inout world_c) {
+                                                yield Mist.exec_inspect_pure(inout app_c, inout world_c, read act.req)
+                                            }
+                                            match Mist.format_inspect_io(read act.req, read out) {
+                                                ok(s) => {
+                                                    payload = s
+                                                }
+                                                err(e) => {
+                                                    payload = try Mist.format_mist_error_json(read e)
+                                                    is_err = true
+                                                }
                                             }
                                         }
                                     } else if act.req.kind == CMD_TEST {
@@ -2322,74 +3985,133 @@ pub fn run_app_result[G: GameApp](app: take G) -> Result(Int, MistError) with En
                                             }
                                         }
                                     } else if act.req.kind == CMD_SHOT {
-                                        let prep_res = when (inout app_c, inout world_c) {
-                                            yield Mist.exec_shot_prep_pure(inout app_c, inout world_c, read act.req)
+                                        if bytes_len(read act.req.pin_id) > 0 {
+                                            match Mist.exec_shot_with_pin(app_c, world_c, read act.req) {
+                                                ok(res) => {
+                                                    payload = res.payload
+                                                    is_err = not res.ok_flag
+                                                }
+                                                err(e) => {
+                                                    payload = try Mist.format_mist_error_json(read e)
+                                                    is_err = true
+                                                }
+                                            }
+                                        } else {
+                                            let prep_res = when (inout app_c, inout world_c) {
+                                                yield Mist.exec_shot_prep_pure(inout app_c, inout world_c, read act.req)
+                                            }
+                                            match prep_res {
+                                                err(e) => {
+                                                    payload = try Mist.format_mist_error_json(read e)
+                                                    is_err = true
+                                                }
+                                                ok(p0) => {
+                                                    with prep = p0 {
+                                                        with var atlas = try Mist.new_mesh_atlas() {
+                                                            with var insts = try map_err(list_new(PacketInstanceInput, 64), |_| => MistError.Oom) {
+                                                                let umn = Mist.shot_prep_unique_model_count(read prep)
+                                                                var had_err = false
+                                                                var err_v = MistError.Oom
+                                                                for i in 0 .. umn {
+                                                                    if not had_err {
+                                                                        let mid = Mist.shot_prep_unique_model_at(read prep, i)
+                                                                        let b_res = when (read app_c) {
+                                                                            yield Mist.exec_build_model_pure(read app_c, mid)
+                                                                        }
+                                                                        match b_res {
+                                                                            err(e) => {
+                                                                                had_err = true
+                                                                                err_v = e
+                                                                            }
+                                                                            ok(b0) => {
+                                                                                with builder = b0 {
+                                                                                    match Mist.sdf_compile_model(read builder) {
+                                                                                        err(e) => {
+                                                                                            had_err = true
+                                                                                            err_v = e
+                                                                                        }
+                                                                                        ok(m0) => {
+                                                                                            with mdl = m0 {
+                                                                                                match Mist.load_model_into_shot_atlas(read act.req, mid, read mdl, read prep, inout atlas, inout insts) {
+                                                                                                    ok(_) => {
+                                                                                                    }
+                                                                                                    err(e) => {
+                                                                                                        had_err = true
+                                                                                                        err_v = e
+                                                                                                    }
+                                                                                                }
+                                                                                            } close Mist.sdf_free_model(take mdl)
+                                                                                        }
+                                                                                    }
+                                                                                } close Mist.free_sdf_builder(take builder)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                if had_err {
+                                                                    payload = try Mist.format_mist_error_json(read err_v)
+                                                                    is_err = true
+                                                                } else {
+                                                                    match Mist.format_shot_io(read act.req, read prep, read atlas, read insts) {
+                                                                        ok(s) => {
+                                                                            payload = s
+                                                                        }
+                                                                        err(e) => {
+                                                                            payload = try Mist.format_mist_error_json(read e)
+                                                                            is_err = true
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } close list_free(take insts)
+                                                        } close Mist.free_mesh_atlas(take atlas)
+                                                    } close Mist.free_shot_prep(take prep)
+                                                }
+                                            }
                                         }
-                                        match prep_res {
+                                    } else if act.req.kind == CMD_PINS_LIST {
+                                        match Mist.exec_pins_list_io(read act.req.pin_status_filter) {
+                                            ok(res) => {
+                                                payload = res.payload
+                                                is_err = not res.ok_flag
+                                            }
                                             err(e) => {
                                                 payload = try Mist.format_mist_error_json(read e)
                                                 is_err = true
                                             }
-                                            ok(p0) => {
-                                                with prep = p0 {
-                                                    with var atlas = try Mist.new_mesh_atlas() {
-                                                        with var insts = try map_err(list_new(PacketInstanceInput, 64), |_| => MistError.Oom) {
-                                                            let umn = Mist.shot_prep_unique_model_count(read prep)
-                                                            var had_err = false
-                                                            var err_v = MistError.Oom
-                                                            for i in 0 .. umn {
-                                                                if not had_err {
-                                                                    let mid = Mist.shot_prep_unique_model_at(read prep, i)
-                                                                    let b_res = when (read app_c) {
-                                                                        yield Mist.exec_build_model_pure(read app_c, mid)
-                                                                    }
-                                                                    match b_res {
-                                                                        err(e) => {
-                                                                            had_err = true
-                                                                            err_v = e
-                                                                        }
-                                                                        ok(b0) => {
-                                                                            with builder = b0 {
-                                                                                match Mist.sdf_compile_model(read builder) {
-                                                                                    err(e) => {
-                                                                                        had_err = true
-                                                                                        err_v = e
-                                                                                    }
-                                                                                    ok(m0) => {
-                                                                                        with mdl = m0 {
-                                                                                            match Mist.load_model_into_shot_atlas(read act.req, mid, read mdl, read prep, inout atlas, inout insts) {
-                                                                                                ok(_) => {
-                                                                                                }
-                                                                                                err(e) => {
-                                                                                                    had_err = true
-                                                                                                    err_v = e
-                                                                                                }
-                                                                                            }
-                                                                                        } close Mist.sdf_free_model(take mdl)
-                                                                                    }
-                                                                                }
-                                                                            } close Mist.free_sdf_builder(take builder)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            if had_err {
-                                                                payload = try Mist.format_mist_error_json(read err_v)
-                                                                is_err = true
-                                                            } else {
-                                                                match Mist.format_shot_io(read act.req, read prep, read atlas, read insts) {
-                                                                    ok(s) => {
-                                                                        payload = s
-                                                                    }
-                                                                    err(e) => {
-                                                                        payload = try Mist.format_mist_error_json(read e)
-                                                                        is_err = true
-                                                                    }
-                                                                }
-                                                            }
-                                                        } close list_free(take insts)
-                                                    } close Mist.free_mesh_atlas(take atlas)
-                                                } close Mist.free_shot_prep(take prep)
+                                        }
+                                    } else if act.req.kind == CMD_PINS_SHOW {
+                                        match Mist.exec_pins_show_io(read act.req.pin_id) {
+                                            ok(res) => {
+                                                payload = res.payload
+                                                is_err = not res.ok_flag
+                                            }
+                                            err(e) => {
+                                                payload = try Mist.format_mist_error_json(read e)
+                                                is_err = true
+                                            }
+                                        }
+                                    } else if act.req.kind == CMD_PINS_RESOLVE {
+                                        if Mist.env_flag_is_one("MIST_CONTROL_DELEGATE") {
+                                            match Mist.delegate_pin_resolve_io(read act.req) {
+                                                ok(res) => {
+                                                    payload = res.payload
+                                                    is_err = not res.ok_flag
+                                                }
+                                                err(e) => {
+                                                    payload = try Mist.format_mist_error_json(read e)
+                                                    is_err = true
+                                                }
+                                            }
+                                        } else {
+                                            match Mist.exec_pin_resolve_offline(app_c, world_c, read act.req) {
+                                                ok(res) => {
+                                                    payload = res.payload
+                                                    is_err = not res.ok_flag
+                                                }
+                                                err(e) => {
+                                                    payload = try Mist.format_mist_error_json(read e)
+                                                    is_err = true
+                                                }
                                             }
                                         }
                                     } else {

@@ -527,7 +527,7 @@ def is_writable_invocation(cmd: str, rest: List[str]) -> bool:
     return False
 
 
-def acquire_project_lock(proj_dir: pathlib.Path) -> int:
+def try_acquire_project_lock(proj_dir: pathlib.Path) -> Optional[int]:
     mist_dir = proj_dir / ".mist"
     mist_dir.mkdir(mode=0o700, exist_ok=True)
     os.chmod(mist_dir, 0o700)
@@ -538,10 +538,17 @@ def acquire_project_lock(proj_dir: pathlib.Path) -> int:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
-        eprint(f"mist: busy (project lock held at {lock_path})")
-        raise SystemExit(3)
+        return None
     os.set_inheritable(fd, True)
     return fd
+
+
+def supports_control_delegation(cmd: str, rest: List[str]) -> bool:
+    if cmd == "mcp":
+        return True
+    if cmd == "pins" and rest and rest[0] in ("resolve", "create", "delete"):
+        return True
+    return False
 
 
 def resolve_project_for_cmd(cmd: str, rest: List[str], explicit_project: Optional[str]) -> Tuple[pathlib.Path, List[str]]:
@@ -618,13 +625,23 @@ def main() -> int:
     os.environ["MIST_PROJECT_ROOT"] = str(proj_dir)
     os.environ["MIST_BUILD_ID"] = build_id
     if is_writable_invocation(cmd, forwarded_rest):
-        lock_fd = acquire_project_lock(proj_dir)
-        os.environ["MIST_LOCK_HELD"] = "1"
-        os.environ["MIST_LOCK_FD"] = str(lock_fd)
-        os.umask(0o077)
+        lock_fd = try_acquire_project_lock(proj_dir)
+        if lock_fd is not None:
+            os.environ["MIST_LOCK_HELD"] = "1"
+            os.environ["MIST_LOCK_FD"] = str(lock_fd)
+            os.environ.pop("MIST_CONTROL_DELEGATE", None)
+            os.umask(0o077)
+        elif supports_control_delegation(cmd, forwarded_rest) and (proj_dir / ".mist" / "play.control.json").is_file():
+            os.environ["MIST_LOCK_HELD"] = "0"
+            os.environ["MIST_CONTROL_DELEGATE"] = "1"
+            os.environ.pop("MIST_LOCK_FD", None)
+        else:
+            eprint(f"mist: busy (project lock held at {proj_dir / '.mist' / 'project.lock'})")
+            return 3
     else:
         os.environ.pop("MIST_LOCK_HELD", None)
         os.environ.pop("MIST_LOCK_FD", None)
+        os.environ.pop("MIST_CONTROL_DELEGATE", None)
     os.chdir(proj_dir)
     exec_args = [str(bin_path), cmd, *forwarded_rest]
     os.execv(str(bin_path), exec_args)

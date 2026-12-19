@@ -17,6 +17,10 @@ pub const CMD_MODEL_EXPORT: Int = 7
 pub const CMD_MODEL_SHEET: Int = 8
 pub const CMD_SHOT: Int = 9
 pub const CMD_MCP: Int = 10
+pub const CMD_PLAY: Int = 11
+pub const CMD_PINS_LIST: Int = 12
+pub const CMD_PINS_SHOW: Int = 13
+pub const CMD_PINS_RESOLVE: Int = 14
 
 derive(Eq)
 pub enum MistCliError {
@@ -52,7 +56,17 @@ pub struct CliRequest {
     no_cache: Bool,
     sheet_size: Int,
     shot_w: Int,
-    shot_h: Int
+    shot_h: Int,
+    play_host: Bytes,
+    play_port: Int,
+    public_origin: Bytes,
+    web_dir: Bytes,
+    ws_send_timeout_ms: Int,
+    pin_id: Bytes,
+    pin_status_filter: Bytes,
+    pin_reply: Bytes,
+    pin_expected_rev: Int,
+    pin_idempotency_key: Bytes
 }
 
 pub fn version_banner(ver: Slice(static)) -> Result(Bytes, MistCliError) {
@@ -112,7 +126,7 @@ pub fn parse_model_res_opt(val: read Bytes) -> Result(Int, MistCliError) {
 }
 
 pub fn make_empty_req(kind: Int, as_json: Bool) -> CliRequest {
-    return CliRequest { kind: kind, as_json: as_json, ticks: 0, keyframe_interval: 60, scene_path: "", scene_raw: "", has_scene: false, replay_path: "", replay_raw: "", has_replay: false, restore_snap_path: "", restore_snap_raw: "", has_restore_snap: false, save_snap_path: "", record_tape_path: "", inspect_target: "world", test_target: "", unsupported_name: "", model_id: 0, model_res: GRID_PREVIEW, model_workers: MESHER_WORKERS, export_format: "", out_path: "", no_cache: false, sheet_size: SHEET_DEFAULT_SIZE, shot_w: SHOT_DEFAULT_W, shot_h: SHOT_DEFAULT_H }
+    return CliRequest { kind: kind, as_json: as_json, ticks: 0, keyframe_interval: 60, scene_path: "", scene_raw: "", has_scene: false, replay_path: "", replay_raw: "", has_replay: false, restore_snap_path: "", restore_snap_raw: "", has_restore_snap: false, save_snap_path: "", record_tape_path: "", inspect_target: "world", test_target: "", unsupported_name: "", model_id: 0, model_res: GRID_PREVIEW, model_workers: MESHER_WORKERS, export_format: "", out_path: "", no_cache: false, sheet_size: SHEET_DEFAULT_SIZE, shot_w: SHOT_DEFAULT_W, shot_h: SHOT_DEFAULT_H, play_host: "127.0.0.1", play_port: 7420, public_origin: "", web_dir: "", ws_send_timeout_ms: 500, pin_id: "", pin_status_filter: "all", pin_reply: "", pin_expected_rev: -1, pin_idempotency_key: "" }
 }
 
 pub fn load_request_files(req: inout CliRequest) -> Result(Unit, MistCliError) with Files {
@@ -146,7 +160,7 @@ fn check_opt_err(e: CliError) -> Result(Unit, MistCliError) {
 }
 
 pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCliError) {
-    with var vopts = try map_err(list_new(Bytes, 20), |_| => MistCliError.Oom) {
+    with var vopts = try map_err(list_new(Bytes, 32), |_| => MistCliError.Oom) {
         _ = try map_err(list_push(inout vopts, "--ticks"), |_| => MistCliError.Oom)
         _ = try map_err(list_push(inout vopts, "--scene"), |_| => MistCliError.Oom)
         _ = try map_err(list_push(inout vopts, "--replay"), |_| => MistCliError.Oom)
@@ -164,6 +178,16 @@ pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCli
         _ = try map_err(list_push(inout vopts, "--size"), |_| => MistCliError.Oom)
         _ = try map_err(list_push(inout vopts, "--width"), |_| => MistCliError.Oom)
         _ = try map_err(list_push(inout vopts, "--height"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--host"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--port"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--public-origin"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--web-dir"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--ws-send-timeout-ms"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--pin"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--status"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--reply"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--expected-rev"), |_| => MistCliError.Oom)
+        _ = try map_err(list_push(inout vopts, "--idempotency-key"), |_| => MistCliError.Oom)
         let as_json = Cli.has_flag_with(read argv, read vopts, "--json")
         let pcnt = Cli.positional_count_with(read argv, read vopts)
         if pcnt == 0 {
@@ -278,6 +302,14 @@ pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCli
             match Cli.get_option_with(read argv, read vopts, "--snap") {
                 ok(sp) => {
                     req.restore_snap_path = sp
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--pin") {
+                ok(pid) => {
+                    req.pin_id = pid
                 }
                 err(e) => {
                     try check_opt_err(e)
@@ -427,6 +459,14 @@ pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCli
                     try check_opt_err(e)
                 }
             }
+            match Cli.get_option_with(read argv, read vopts, "--pin") {
+                ok(pid) => {
+                    req.pin_id = pid
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
             match Cli.get_option_with(read argv, read vopts, "--res") {
                 ok(rv) => {
                     req.model_res = try parse_model_res_opt(read rv)
@@ -484,6 +524,175 @@ pub fn parse_cli_args_pure(argv: read List(Bytes)) -> Result(CliRequest, MistCli
             }
             return ok(req)
         }
+        if bytes_eq(read cmd, "play") {
+            var req = make_empty_req(CMD_PLAY, as_json)
+            req.no_cache = Cli.has_flag_with(read argv, read vopts, "--no-cache")
+            if pcnt >= 2 {
+                req.scene_path = try map_err(Cli.positional_at_with(read argv, read vopts, 1), map_std_cli_err)
+            }
+            match Cli.get_option_with(read argv, read vopts, "--scene") {
+                ok(sp) => {
+                    req.scene_path = sp
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--host") {
+                ok(hv) => {
+                    if bytes_len(read hv) == 0 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.play_host = hv
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--port") {
+                ok(pv) => {
+                    let p = try parse_nonneg_int_opt(read pv)
+                    if p < 0 or p > 65535 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.play_port = p
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--public-origin") {
+                ok(po) => {
+                    req.public_origin = po
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--web-dir") {
+                ok(wd) => {
+                    req.web_dir = wd
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--ws-send-timeout-ms") {
+                ok(tv) => {
+                    let ms = try parse_nonneg_int_opt(read tv)
+                    if ms < 20 or ms > 60000 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.ws_send_timeout_ms = ms
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--res") {
+                ok(rv) => {
+                    req.model_res = try parse_model_res_opt(read rv)
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            match Cli.get_option_with(read argv, read vopts, "--workers") {
+                ok(wv) => {
+                    let w = try parse_nonneg_int_opt(read wv)
+                    if w != 1 and w != 4 {
+                        return err(MistCliError.CliUsage)
+                    }
+                    req.model_workers = w
+                }
+                err(e) => {
+                    try check_opt_err(e)
+                }
+            }
+            return ok(req)
+        }
+        if bytes_eq(read cmd, "pins") {
+            if pcnt < 2 {
+                return err(MistCliError.CliUsage)
+            }
+            let sub = try map_err(Cli.positional_at_with(read argv, read vopts, 1), map_std_cli_err)
+            if bytes_eq(read sub, "list") {
+                var req = make_empty_req(CMD_PINS_LIST, as_json)
+                match Cli.get_option_with(read argv, read vopts, "--status") {
+                    ok(sv) => {
+                        if not bytes_eq(read sv, "all") and not bytes_eq(read sv, "open") and not bytes_eq(read sv, "resolved") {
+                            return err(MistCliError.CliUsage)
+                        }
+                        req.pin_status_filter = sv
+                    }
+                    err(e) => {
+                        try check_opt_err(e)
+                    }
+                }
+                return ok(req)
+            }
+            if bytes_eq(read sub, "show") {
+                if pcnt < 3 {
+                    return err(MistCliError.CliUsage)
+                }
+                var req = make_empty_req(CMD_PINS_SHOW, as_json)
+                req.pin_id = try map_err(Cli.positional_at_with(read argv, read vopts, 2), map_std_cli_err)
+                return ok(req)
+            }
+            if bytes_eq(read sub, "resolve") {
+                if pcnt < 3 {
+                    return err(MistCliError.CliUsage)
+                }
+                var req = make_empty_req(CMD_PINS_RESOLVE, as_json)
+                req.pin_id = try map_err(Cli.positional_at_with(read argv, read vopts, 2), map_std_cli_err)
+                match Cli.get_option_with(read argv, read vopts, "--reply") {
+                    ok(rv) => {
+                        req.pin_reply = rv
+                    }
+                    err(e) => {
+                        try check_opt_err(e)
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--expected-rev") {
+                    ok(ev) => {
+                        req.pin_expected_rev = try parse_nonneg_int_opt(read ev)
+                    }
+                    err(e) => {
+                        try check_opt_err(e)
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--idempotency-key") {
+                    ok(ik) => {
+                        req.pin_idempotency_key = ik
+                    }
+                    err(e) => {
+                        try check_opt_err(e)
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--res") {
+                    ok(rv) => {
+                        req.model_res = try parse_model_res_opt(read rv)
+                    }
+                    err(e) => {
+                        try check_opt_err(e)
+                    }
+                }
+                match Cli.get_option_with(read argv, read vopts, "--workers") {
+                    ok(wv) => {
+                        let w = try parse_nonneg_int_opt(read wv)
+                        if w != 1 and w != 4 {
+                            return err(MistCliError.CliUsage)
+                        }
+                        req.model_workers = w
+                    }
+                    err(e) => {
+                        try check_opt_err(e)
+                    }
+                }
+                return ok(req)
+            }
+            return err(MistCliError.CliUsage)
+        }
         var req = make_empty_req(CMD_UNSUPPORTED, as_json)
         req.unsupported_name = cmd
         return ok(req)
@@ -534,11 +743,55 @@ test "mist_cli parses phase 1 through 3 commands and rejects invalid flags" {
         }
         ok(a1) => {
             with var argv = a1 {
-                if is_ok(list_push(inout argv, "pins")) and is_ok(list_push(inout argv, "list")) {
+                if is_ok(list_push(inout argv, "pins")) and is_ok(list_push(inout argv, "list")) and is_ok(list_push(inout argv, "--status")) and is_ok(list_push(inout argv, "open")) {
                     match parse_cli_args_pure(read argv) {
                         ok(req) => {
-                            expect_eq(req.kind, CMD_UNSUPPORTED)
-                            expect(bytes_eq(read req.unsupported_name, "pins"))
+                            expect_eq(req.kind, CMD_PINS_LIST)
+                            expect(bytes_eq(read req.pin_status_filter, "open"))
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+    match list_new(Bytes, 12) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a4) => {
+            with var argv = a4 {
+                if is_ok(list_push(inout argv, "play")) and is_ok(list_push(inout argv, "scenes/arches_playtest.scene.json")) and is_ok(list_push(inout argv, "--port")) and is_ok(list_push(inout argv, "0")) and is_ok(list_push(inout argv, "--ws-send-timeout-ms")) and is_ok(list_push(inout argv, "150")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(req) => {
+                            expect_eq(req.kind, CMD_PLAY)
+                            expect_eq(req.play_port, 0)
+                            expect_eq(req.ws_send_timeout_ms, 150)
+                            expect(bytes_eq(read req.scene_path, "scenes/arches_playtest.scene.json"))
+                        }
+                        err(e) => {
+                            expect(Eq.eq(read e, read MistCliError.Oom))
+                        }
+                    }
+                }
+            } close list_free(take argv)
+        }
+    }
+    match list_new(Bytes, 10) {
+        err(_) => {
+            expect(sim_is_active())
+        }
+        ok(a5) => {
+            with var argv = a5 {
+                if is_ok(list_push(inout argv, "pins")) and is_ok(list_push(inout argv, "resolve")) and is_ok(list_push(inout argv, "pin_001")) and is_ok(list_push(inout argv, "--reply")) and is_ok(list_push(inout argv, "Fixed arch")) and is_ok(list_push(inout argv, "--expected-rev")) and is_ok(list_push(inout argv, "2")) {
+                    match parse_cli_args_pure(read argv) {
+                        ok(req) => {
+                            expect_eq(req.kind, CMD_PINS_RESOLVE)
+                            expect(bytes_eq(read req.pin_id, "pin_001"))
+                            expect(bytes_eq(read req.pin_reply, "Fixed arch"))
+                            expect_eq(req.pin_expected_rev, 2)
                         }
                         err(e) => {
                             expect(Eq.eq(read e, read MistCliError.Oom))

@@ -105,12 +105,15 @@ fn encode_tools_list_reply(id_json: read Bytes) -> Result(Bytes, McpError) {
         try map_err(buf_append_slice(inout out, str_slice(",\"result\":{\"tools\":[")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_check\",\"description\":\"Validate project scenes and regression replay tapes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_step\",\"description\":\"Run deterministic 60 Hz headless simulation and return tick digests and SHA-256.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"scene\":{\"type\":\"string\"},\"ticks\":{\"type\":\"integer\",\"minimum\":0},\"replay\":{\"type\":\"string\"},\"restore_snap\":{\"type\":\"string\"},\"save_snap\":{\"type\":\"string\"},\"record_tape\":{\"type\":\"string\"},\"keyframe_interval\":{\"type\":\"integer\",\"minimum\":1}}}},")), |_| => McpError.Oom)
-        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_inspect\",\"description\":\"Inspect deterministic StateVisitor records for world or a named entity.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"scene\":{\"type\":\"string\"},\"replay\":{\"type\":\"string\"},\"at\":{\"type\":\"integer\",\"minimum\":0},\"snap\":{\"type\":\"string\"}}}},")), |_| => McpError.Oom)
-        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_shot\",\"description\":\"Render deterministic CPU PNG screenshot of a scene at a tick or snapshot.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"scene\":{\"type\":\"string\"},\"at\":{\"type\":\"integer\",\"minimum\":0},\"replay\":{\"type\":\"string\"},\"snap\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"},\"out\":{\"type\":\"string\"}},\"required\":[\"out\"]}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_inspect\",\"description\":\"Inspect deterministic StateVisitor records for world, a named entity, or a saved Review Pin.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"scene\":{\"type\":\"string\"},\"replay\":{\"type\":\"string\"},\"at\":{\"type\":\"integer\",\"minimum\":0},\"snap\":{\"type\":\"string\"},\"pin\":{\"type\":\"string\"}}}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_shot\",\"description\":\"Render deterministic CPU PNG screenshot of a scene at a tick, snapshot, or Review Pin.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"scene\":{\"type\":\"string\"},\"at\":{\"type\":\"integer\",\"minimum\":0},\"replay\":{\"type\":\"string\"},\"snap\":{\"type\":\"string\"},\"pin\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"},\"out\":{\"type\":\"string\"}},\"required\":[\"out\"]}},")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_model_check\",\"description\":\"Extract and validate a procedural SDF model with manifold and coverage checks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"model_id\":{\"type\":\"integer\",\"minimum\":0},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"}},\"required\":[\"model_id\"]}},")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_model_sheet\",\"description\":\"Render a 4-angle orthographic contact sheet PNG for a procedural SDF model.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"model_id\":{\"type\":\"integer\",\"minimum\":0},\"out\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"size\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"}},\"required\":[\"model_id\",\"out\"]}},")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_model_export\",\"description\":\"Export a validated procedural SDF model mesh to OBJ.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"model_id\":{\"type\":\"integer\",\"minimum\":0},\"format\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"},\"no_cache\":{\"type\":\"boolean\"}},\"required\":[\"model_id\",\"out\"]}},")), |_| => McpError.Oom)
-        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_test\",\"description\":\"Run deterministic replay regression tapes and report pass/fail or first divergence.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}}}}")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_test\",\"description\":\"Run deterministic replay regression tapes and report pass/fail or first divergence.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}}}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_pins_list\",\"description\":\"List spatial and temporal Review Pins with untrusted human note notices.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\"}}}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_pins_show\",\"description\":\"Inspect full details, camera frustum, picking hit, and artifacts for a Review Pin.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}},")), |_| => McpError.Oom)
+        try map_err(buf_append_slice(inout out, str_slice("{\"name\":\"mist_pins_resolve\",\"description\":\"Resolve a Review Pin, render an updated after-screenshot, and update pins/pins.json atomically.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"reply\":{\"type\":\"string\"},\"expected_rev\":{\"type\":\"integer\",\"minimum\":0},\"idempotency_key\":{\"type\":\"string\"},\"res\":{\"type\":\"string\"},\"workers\":{\"type\":\"integer\"}},\"required\":[\"id\"]}}")), |_| => McpError.Oom)
         try map_err(buf_append_slice(inout out, str_slice("]}}")), |_| => McpError.Oom)
         let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => McpError.Oom)
         return map_err(bytes_from_slice(sl), |_| => McpError.Oom)
@@ -304,6 +307,7 @@ fn parse_tool_arguments(tool_name: read Bytes, doc: read JsonDoc, has_args: Bool
             }
             req.ticks = at
             req.restore_snap_path = try opt_str_field(read doc, args_idx, "snap")
+            req.pin_id = try opt_str_field(read doc, args_idx, "pin")
         }
         return ok(req)
     }
@@ -319,6 +323,7 @@ fn parse_tool_arguments(tool_name: read Bytes, doc: read JsonDoc, has_args: Bool
         req.scene_path = try opt_str_field(read doc, args_idx, "scene")
         req.replay_path = try opt_str_field(read doc, args_idx, "replay")
         req.restore_snap_path = try opt_str_field(read doc, args_idx, "snap")
+        req.pin_id = try opt_str_field(read doc, args_idx, "pin")
         let at = try opt_int_field(read doc, args_idx, "at", 0)
         if at < 0 or at > MAX_REPLAY_TICKS {
             return err(McpError.InvalidParams)
@@ -416,6 +421,54 @@ fn parse_tool_arguments(tool_name: read Bytes, doc: read JsonDoc, has_args: Bool
         }
         req.model_workers = w
         req.no_cache = try opt_bool_field(read doc, args_idx, "no_cache", false)
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_pins_list") {
+        var req = MistCli.make_empty_req(CMD_PINS_LIST, true)
+        if has_args {
+            let st = try opt_str_field(read doc, args_idx, "status")
+            if bytes_len(read st) > 0 {
+                if not bytes_eq(read st, "all") and not bytes_eq(read st, "open") and not bytes_eq(read st, "resolved") {
+                    return err(McpError.InvalidParams)
+                }
+                req.pin_status_filter = st
+            }
+        }
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_pins_show") {
+        if not has_args {
+            return err(McpError.InvalidParams)
+        }
+        var req = MistCli.make_empty_req(CMD_PINS_SHOW, true)
+        req.pin_id = try opt_str_field(read doc, args_idx, "id")
+        if bytes_len(read req.pin_id) == 0 {
+            return err(McpError.InvalidParams)
+        }
+        return ok(req)
+    }
+    if bytes_eq(read tool_name, "mist_pins_resolve") {
+        if not has_args {
+            return err(McpError.InvalidParams)
+        }
+        var req = MistCli.make_empty_req(CMD_PINS_RESOLVE, true)
+        req.pin_id = try opt_str_field(read doc, args_idx, "id")
+        if bytes_len(read req.pin_id) == 0 {
+            return err(McpError.InvalidParams)
+        }
+        req.pin_reply = try opt_str_field(read doc, args_idx, "reply")
+        let er = try opt_int_field(read doc, args_idx, "expected_rev", -1)
+        if er < -1 {
+            return err(McpError.InvalidParams)
+        }
+        req.pin_expected_rev = er
+        req.pin_idempotency_key = try opt_str_field(read doc, args_idx, "idempotency_key")
+        req.model_res = try parse_res_field(read doc, args_idx, GRID_PREVIEW)
+        let w = try opt_int_field(read doc, args_idx, "workers", MESHER_WORKERS)
+        if w != 1 and w != 4 {
+            return err(McpError.InvalidParams)
+        }
+        req.model_workers = w
         return ok(req)
     }
     return err(McpError.UnknownTool)
@@ -822,7 +875,9 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_model_sheet\"")))
             expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_model_export\"")))
             expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_test\"")))
-            expect(not bytes_contains_str(read a.reply_json, str_slice("mist_pins")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_pins_list\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_pins_show\"")))
+            expect(bytes_contains_str(read a.reply_json, str_slice("\"mist_pins_resolve\"")))
             expect(not bytes_contains_str(read a.reply_json, str_slice("mist_play")))
         }
     }
@@ -867,7 +922,17 @@ test "mcp protocol handles initialize notifications tools_list ping calls and er
             expect(bytes_contains_str(read a.reply_json, str_slice("-32601")))
         }
     }
-    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_pins_list\",\"arguments\":{}}}", ver) {
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_pins_list\",\"arguments\":{\"status\":\"open\"}}}", ver) {
+        err(e) => {
+            expect(Eq.eq(read e, read McpError.Oom))
+        }
+        ok(a) => {
+            expect_eq(a.kind, MCP_ACT_TOOL_CALL)
+            expect_eq(a.req.kind, CMD_PINS_LIST)
+            expect(bytes_eq(read a.req.pin_status_filter, "open"))
+        }
+    }
+    match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"mist_play\",\"arguments\":{}}}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
         }
