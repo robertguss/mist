@@ -1,0 +1,1798 @@
+module Server
+
+import Geometry
+import Ecs
+import Scene
+import Mesher
+import RenderPacket
+import Replay
+import Ws
+import Pins
+import std.Crypto
+import std.Fmt
+import std.Http
+import std.Json
+import std.Str
+
+pub const MESH_BLOB_MAGIC: Int = 1297371981
+pub const MESH_BLOB_VERSION: Int = 1
+pub const MAX_MESH_BLOB_BYTES: Int = 15728640
+pub const MAX_STATIC_ASSET_BYTES: Int = 2097152
+pub const MAX_HTTP_REQ_BYTES: Int = 131072
+pub const DEFAULT_PLAY_PORT: Int = 7420
+pub const DEFAULT_MAX_CLIENTS: Int = 16
+pub const DEFAULT_WS_SEND_TIMEOUT_MS: Int = 500
+pub const HUB_CMD_NONE: Int = 0
+pub const HUB_CMD_PLAY_CTRL: Int = 1
+pub const HUB_CMD_PICK: Int = 2
+pub const HUB_CMD_PIN_CREATE: Int = 3
+pub const HUB_CMD_PIN_RESOLVE: Int = 4
+
+derive(Eq)
+pub enum ServerError {
+    Oom,
+    InvalidOrigin,
+    Io,
+    MeshTooLarge,
+    Busy
+}
+
+pub wire(le) struct MeshBlobHeaderWire {
+    magic: u32,
+    version: u32,
+    model_id: u32,
+    group_count: u32,
+    vert_count: u32,
+    tri_count: u32
+}
+
+pub wire(le) struct MeshBlobGroupWire {
+    group_id: u32,
+    vert_start: u32,
+    vert_count: u32,
+    tri_start: u32,
+    tri_count: u32
+}
+
+pub wire(le) struct MeshBlobVertWire {
+    px: f32,
+    py: f32,
+    pz: f32,
+    nx: f32,
+    ny: f32,
+    nz: f32,
+    r: f32,
+    g: f32,
+    b: f32
+}
+
+pub wire(le) struct MeshBlobTriWire {
+    a: u32,
+    b: u32,
+    c: u32
+}
+
+pub struct OriginInfo {
+    public_origin: Bytes,
+    expected_host: Bytes,
+    is_https: Bool
+}
+
+pub struct ServerConfig {
+    host: Bytes,
+    port: Int,
+    public_origin: Bytes,
+    expected_host: Bytes,
+    is_https: Bool,
+    web_dir_path: Bytes,
+    session_token: Bytes,
+    control_token: Bytes,
+    read_only: Bool,
+    max_clients: Int,
+    ws_send_timeout_ms: Int
+}
+
+pub struct MeshBlobEntry {
+    model_id: Int,
+    mesh_sha256: Bytes,
+    blob: Bytes
+}
+
+pub linear struct PlayHub {
+    running: Bool,
+    paused: Bool,
+    active_clients: Int,
+    max_clients: Int,
+    latest_pkt: Bytes,
+    latest_seq: Int,
+    latest_tick: Int,
+    latest_digest: Bytes,
+    max_recorded_tick: Int,
+    scene_rev: Int,
+    scene_name: Bytes,
+    has_input: Bool,
+    input_seq: Int,
+    input_move_x: Int,
+    input_move_z: Int,
+    input_buttons: Int,
+    mesh_blobs: List(MeshBlobEntry),
+    cmd_busy: Bool,
+    cmd_kind: Int,
+    cmd_payload: Bytes,
+    cmd_done: Bool,
+    cmd_status: Int,
+    cmd_resp_json: Bytes
+}
+
+struct MailboxResp {
+    status: Int,
+    body: Bytes
+}
+
+struct WsPollOut {
+    running: Bool,
+    has_pkt: Bool,
+    seq: Int,
+    pkt: Bytes
+}
+
+pub fn new_play_hub(max_clients: Int, scene_name: read Bytes) -> Result(PlayHub, ServerError) {
+    let sn = try map_err(bytes_clone(read scene_name), |_| => ServerError.Oom)
+    let mb = try map_err(list_new(MeshBlobEntry, 8), |_| => ServerError.Oom)
+    return ok(PlayHub { running: true, paused: false, active_clients: 0, max_clients: max_clients, latest_pkt: "", latest_seq: 0, latest_tick: 0, latest_digest: "", max_recorded_tick: 0, scene_rev: 1, scene_name: sn, has_input: false, input_seq: 0, input_move_x: 0, input_move_z: 0, input_buttons: 0, mesh_blobs: mb, cmd_busy: false, cmd_kind: HUB_CMD_NONE, cmd_payload: "", cmd_done: false, cmd_status: 200, cmd_resp_json: "" })
+}
+
+pub fn free_play_hub(h: take PlayHub) -> Unit {
+    let PlayHub { running: _, paused: _, active_clients: _, max_clients: _, latest_pkt: _, latest_seq: _, latest_tick: _, latest_digest: _, max_recorded_tick: _, scene_rev: _, scene_name: _, has_input: _, input_seq: _, input_move_x: _, input_move_z: _, input_buttons: _, mesh_blobs: mb, cmd_busy: _, cmd_kind: _, cmd_payload: _, cmd_done: _, cmd_status: _, cmd_resp_json: _ } = h
+    list_free(take mb)
+}
+
+pub fn hub_add_mesh_blob(h: inout PlayHub, model_id: Int, mesh_sha256: read Bytes, blob: Bytes) -> Result(Unit, ServerError) {
+    let sha_c = try map_err(bytes_clone(read mesh_sha256), |_| => ServerError.Oom)
+    let n = list_len(read h.mesh_blobs)
+    for i in 0 .. n {
+        let ex = try map_err(list_get(read h.mesh_blobs, i), |_| => ServerError.Oom)
+        if bytes_eq(read ex.mesh_sha256, read sha_c) {
+            return ok(())
+        }
+    }
+    _ = try map_err(list_push(inout h.mesh_blobs, MeshBlobEntry { model_id: model_id, mesh_sha256: sha_c, blob: blob }), |_| => ServerError.Oom)
+    return ok(())
+}
+
+pub fn encode_mesh_blob(model_id: Int, mesh: read ExtractedModel) -> Result(Bytes, ServerError) {
+    let gn = Mesher.extracted_group_count(read mesh)
+    let vn = Mesher.extracted_vert_count(read mesh)
+    let tn = Mesher.extracted_tri_count(read mesh)
+    if model_id < 0 or model_id > 4294967295 or gn < 0 or gn > 65535 or vn < 0 or vn > 4294967295 or tn < 0 or tn > 4294967295 {
+        return err(ServerError.MeshTooLarge)
+    }
+    let total_est = 24 +% (gn *% 20) +% (vn *% 36) +% (tn *% 12)
+    if total_est <= 0 or total_est > MAX_MESH_BLOB_BYTES {
+        return err(ServerError.MeshTooLarge)
+    }
+    with var b = try map_err(buf_new(total_est), |_| => ServerError.Oom) {
+        let hdr = MeshBlobHeaderWire { magic: MESH_BLOB_MAGIC, version: MESH_BLOB_VERSION, model_id: model_id, group_count: gn, vert_count: vn, tri_count: tn }
+        try map_err(wire_append(inout b, hdr), |_| => ServerError.Oom)
+        for gi in 0 .. gn {
+            let g = try map_err(Mesher.extracted_group_at(read mesh, gi), |_| => ServerError.Oom)
+            let gid = g.group_id
+            let vs = g.vert_start
+            let vc = g.vert_count
+            let ts = g.tri_start
+            let tc = g.tri_count
+            if gid < 0 or gid > 65535 or vs < 0 or vs > 4294967295 or vc < 0 or vc > 4294967295 or ts < 0 or ts > 4294967295 or tc < 0 or tc > 4294967295 {
+                return err(ServerError.MeshTooLarge)
+            }
+            try map_err(wire_append(inout b, MeshBlobGroupWire { group_id: gid, vert_start: vs, vert_count: vc, tri_start: ts, tri_count: tc }), |_| => ServerError.Oom)
+        }
+        for vi in 0 .. vn {
+            let v = try map_err(Mesher.extracted_vert_at(read mesh, vi), |_| => ServerError.Oom)
+            try map_err(wire_append(inout b, MeshBlobVertWire { px: Geometry.canon_f64(v.pos.x), py: Geometry.canon_f64(v.pos.y), pz: Geometry.canon_f64(v.pos.z), nx: Geometry.canon_f64(v.normal.x), ny: Geometry.canon_f64(v.normal.y), nz: Geometry.canon_f64(v.normal.z), r: Geometry.canon_f64(v.color.r), g: Geometry.canon_f64(v.color.g), b: Geometry.canon_f64(v.color.b) }), |_| => ServerError.Oom)
+        }
+        for ti in 0 .. tn {
+            let t = try map_err(Mesher.extracted_tri_at(read mesh, ti), |_| => ServerError.Oom)
+            let ta = t.a
+            let tb = t.b
+            let tc = t.c
+            if ta < 0 or ta > 4294967295 or tb < 0 or tb > 4294967295 or tc < 0 or tc > 4294967295 {
+                return err(ServerError.MeshTooLarge)
+            }
+            try map_err(wire_append(inout b, MeshBlobTriWire { a: ta, b: tb, c: tc }), |_| => ServerError.Oom)
+        }
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ServerError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ServerError.Oom)
+    } close buf_free(take b)
+}
+
+pub fn parse_origin_config(host: read Bytes, port: Int, public_origin_in: read Bytes) -> Result(OriginInfo, ServerError) {
+    if port <= 0 or port > 65535 {
+        return err(ServerError.InvalidOrigin)
+    }
+    if bytes_len(read public_origin_in) == 0 {
+        if bytes_len(read host) == 0 or bytes_eq(read host, "0.0.0.0") or bytes_eq(read host, "::") {
+            return err(ServerError.InvalidOrigin)
+        }
+        with var hb = try map_err(buf_new(64), |_| => ServerError.Oom) {
+            try map_err(buf_append_bytes(inout hb, read host), |_| => ServerError.Oom)
+            try map_err(buf_push_byte(inout hb, 58), |_| => ServerError.Oom)
+            try map_err(buf_append_int(inout hb, port), |_| => ServerError.Oom)
+            let hsl = try map_err(buf_slice(read hb, 0, buf_len(read hb)), |_| => ServerError.Oom)
+            let exp_host = try map_err(bytes_from_slice(hsl), |_| => ServerError.Oom)
+            with var ob = try map_err(buf_new(80), |_| => ServerError.Oom) {
+                try map_err(buf_append_slice(inout ob, str_slice("http://")), |_| => ServerError.Oom)
+                try map_err(buf_append_bytes(inout ob, read exp_host), |_| => ServerError.Oom)
+                let osl = try map_err(buf_slice(read ob, 0, buf_len(read ob)), |_| => ServerError.Oom)
+                let pub_org = try map_err(bytes_from_slice(osl), |_| => ServerError.Oom)
+                return ok(OriginInfo { public_origin: pub_org, expected_host: exp_host, is_https: false })
+            } close buf_free(take ob)
+        } close buf_free(take hb)
+    }
+    let sl = try map_err(bytes_slice(read public_origin_in, 0, bytes_len(read public_origin_in)), |_| => ServerError.Oom)
+    var is_https = false
+    var prefix_len = 0
+    if Str.starts_with(sl, str_slice("https://")) {
+        is_https = true
+        prefix_len = 8
+    } else if Str.starts_with(sl, str_slice("http://")) {
+        is_https = false
+        prefix_len = 7
+    } else {
+        return err(ServerError.InvalidOrigin)
+    }
+    var end = slice_len(sl)
+    if end > prefix_len and unwrap_or(slice_byte_at(sl, end -% 1), 0) == 47 {
+        end = end -% 1
+    }
+    if end <= prefix_len {
+        return err(ServerError.InvalidOrigin)
+    }
+    for i in prefix_len .. end {
+        let ch = unwrap_or(slice_byte_at(sl, i), 0)
+        if ch == 47 or ch == 63 or ch == 35 or ch <= 32 {
+            return err(ServerError.InvalidOrigin)
+        }
+    }
+    let osl = try map_err(bytes_slice(read public_origin_in, 0, end), |_| => ServerError.Oom)
+    let pub_org = try map_err(bytes_from_slice(osl), |_| => ServerError.Oom)
+    let asl = try map_err(bytes_slice(read public_origin_in, prefix_len, end -% prefix_len), |_| => ServerError.Oom)
+    let exp_host = try map_err(bytes_from_slice(asl), |_| => ServerError.Oom)
+    return ok(OriginInfo { public_origin: pub_org, expected_host: exp_host, is_https: is_https })
+}
+
+pub fn generate_token_hex(byte_len: Int) -> Result(Bytes, ServerError) with Entropy {
+    with var raw = try map_err(buf_new(byte_len +% 4), |_| => ServerError.Oom) {
+        _ = try map_err(entropy_fill(inout raw, byte_len), |_| => ServerError.Io)
+        let sl = try map_err(buf_slice(read raw, 0, byte_len), |_| => ServerError.Oom)
+        return map_err(Crypto.hex_encode(sl), |_| => ServerError.Oom)
+    } close buf_free(take raw)
+}
+
+fn trim_ws_bounds[r](s: Slice(r), start_in: Int, end_in: Int) -> Int {
+    var st = start_in
+    while st < end_in {
+        let c = unwrap_or(slice_byte_at(s, st), 0)
+        if c == 32 or c == 9 {
+            st = st +% 1
+        } else {
+            break
+        }
+    }
+    return st
+}
+
+fn trim_ws_end[r](s: Slice(r), start_in: Int, end_in: Int) -> Int {
+    var en = end_in
+    while en > start_in {
+        let c = unwrap_or(slice_byte_at(s, en -% 1), 0)
+        if c == 32 or c == 9 {
+            en = en -% 1
+        } else {
+            break
+        }
+    }
+    return en
+}
+
+pub fn cookie_header_has_session[r](headers_block: Slice(r), expected_token: read Bytes) -> Bool {
+    let tok_len = bytes_len(read expected_token)
+    if tok_len == 0 {
+        return false
+    }
+    match bytes_slice(read expected_token, 0, tok_len) {
+        err(_) => {
+            return false
+        }
+        ok(exp_sl) => {
+            let n = slice_len(headers_block)
+            var pos = 0
+            while pos < n {
+                var line_end = pos
+                while line_end < n {
+                    let b = unwrap_or(slice_byte_at(headers_block, line_end), 0)
+                    if b == 13 or b == 10 {
+                        break
+                    }
+                    line_end = line_end +% 1
+                }
+                var colon = -1
+                for i in pos .. line_end {
+                    if unwrap_or(slice_byte_at(headers_block, i), 0) == 58 {
+                        colon = i
+                        break
+                    }
+                }
+                if colon > pos {
+                    let name_len = colon -% pos
+                    if name_len == 6 {
+                        match slice_sub_checked(headers_block, pos, 6) {
+                            ok(nsl) => {
+                                if Ws.slice_eq_ascii_ci(nsl, str_slice("cookie")) {
+                                    var cur = colon +% 1
+                                    while cur < line_end {
+                                        var semi = cur
+                                        while semi < line_end {
+                                            if unwrap_or(slice_byte_at(headers_block, semi), 0) == 59 {
+                                                break
+                                            }
+                                            semi = semi +% 1
+                                        }
+                                        let ps = trim_ws_bounds(headers_block, cur, semi)
+                                        let pe = trim_ws_end(headers_block, ps, semi)
+                                        var eq_pos = -1
+                                        for k in ps .. pe {
+                                            if unwrap_or(slice_byte_at(headers_block, k), 0) == 61 {
+                                                eq_pos = k
+                                                break
+                                            }
+                                        }
+                                        if eq_pos > ps {
+                                            let ks = ps
+                                            let ke = trim_ws_end(headers_block, ks, eq_pos)
+                                            let vs = trim_ws_bounds(headers_block, eq_pos +% 1, pe)
+                                            let ve = pe
+                                            if (ke -% ks) == 12 {
+                                                match slice_sub_checked(headers_block, ks, 12) {
+                                                    ok(ksl) => {
+                                                        if slice_eq(ksl, str_slice("mist_session")) {
+                                                            match slice_sub_checked(headers_block, vs, ve -% vs) {
+                                                                ok(vsl) => {
+                                                                    if Crypto.ct_eq(vsl, exp_sl) {
+                                                                        return true
+                                                                    }
+                                                                }
+                                                                err(_) => {
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        cur = semi +% 1
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                }
+                pos = line_end
+                while pos < n {
+                    let b = unwrap_or(slice_byte_at(headers_block, pos), 0)
+                    if b == 13 or b == 10 {
+                        pos = pos +% 1
+                    } else {
+                        break
+                    }
+                }
+            }
+            return false
+        }
+    }
+}
+
+fn slice_sub_checked[r](s: Slice(r), start: Int, len: Int) -> Result(Slice(r), Int) {
+    if len < 0 {
+        return err(1)
+    }
+    let end = start +% len
+    if start >= 0 and start <= end and end <= slice_len(s) {
+        return ok(s[start .. end])
+    }
+    return err(1)
+}
+
+fn check_host_pinned[r](headers_block: Slice(r), expected_host: read Bytes) -> Bool {
+    match Http.header_get(headers_block, str_slice("Host")) {
+        err(_) => {
+            return false
+        }
+        ok(hv) => {
+            match bytes_slice(read expected_host, 0, bytes_len(read expected_host)) {
+                err(_) => {
+                    return false
+                }
+                ok(esl) => {
+                    return Ws.slice_eq_ascii_ci(hv, esl)
+                }
+            }
+        }
+    }
+}
+
+fn check_not_cross_site[r](headers_block: Slice(r)) -> Bool {
+    match Http.header_get(headers_block, str_slice("Sec-Fetch-Site")) {
+        err(_) => {
+            return true
+        }
+        ok(sfs) => {
+            return not Ws.slice_eq_ascii_ci(sfs, str_slice("cross-site"))
+        }
+    }
+}
+
+fn check_origin_header[r](headers_block: Slice(r), expected_origin: read Bytes, required: Bool) -> Bool {
+    match Http.header_get(headers_block, str_slice("Origin")) {
+        err(_) => {
+            return not required
+        }
+        ok(ov) => {
+            match bytes_slice(read expected_origin, 0, bytes_len(read expected_origin)) {
+                err(_) => {
+                    return false
+                }
+                ok(esl) => {
+                    return slice_eq(ov, esl)
+                }
+            }
+        }
+    }
+}
+
+pub fn check_browser_auth[r](headers_block: Slice(r), cfg: read ServerConfig, require_origin: Bool) -> Int {
+    if not check_host_pinned(headers_block, read cfg.expected_host) {
+        return 403
+    }
+    if not check_not_cross_site(headers_block) {
+        return 403
+    }
+    if not check_origin_header(headers_block, read cfg.public_origin, require_origin) {
+        return 403
+    }
+    if not cookie_header_has_session(headers_block, read cfg.session_token) {
+        return 401
+    }
+    return 200
+}
+
+pub fn check_control_auth[r](headers_block: Slice(r), cfg: read ServerConfig) -> Int {
+    match Http.header_get(headers_block, str_slice("X-Mist-Control-Token")) {
+        err(_) => {
+            return 401
+        }
+        ok(tv) => {
+            match bytes_slice(read cfg.control_token, 0, bytes_len(read cfg.control_token)) {
+                err(_) => {
+                    return 401
+                }
+                ok(esl) => {
+                    if Crypto.ct_eq(tv, esl) {
+                        return 200
+                    }
+                    return 401
+                }
+            }
+        }
+    }
+}
+
+fn send_http_simple(stream: read TcpStream, status: Int, content_type: read Bytes, extra_hdrs: read List(HttpHeader), body: read Bytes) -> Unit with Net {
+    match buf_new(bytes_len(read body) +% 512) {
+        err(_) => {
+        }
+        ok(b0) => {
+            with var out = b0 {
+                if is_ok(Http.write_response_headers(inout out, status, read content_type, read extra_hdrs, read body, false)) {
+                    _ = tcp_send_buf(read stream, read out)
+                }
+            } close buf_free(take out)
+        }
+    }
+}
+
+fn send_json_status(stream: read TcpStream, status: Int, body: read Bytes) -> Unit with Net {
+    match list_new(HttpHeader, 2) {
+        err(_) => {
+        }
+        ok(h0) => {
+            with var hdrs = h0 {
+                _ = list_push(inout hdrs, HttpHeader { name: "X-Content-Type-Options", val: "nosniff" })
+                _ = list_push(inout hdrs, HttpHeader { name: "Cache-Control", val: "no-store" })
+                send_http_simple(read stream, status, "application/json", read hdrs, read body)
+            } close list_free(take hdrs)
+        }
+    }
+}
+
+fn send_binary_chunked_len(stream: read TcpStream, status: Int, content_type: read Bytes, cache_ctl: read Bytes, data: read Bytes, head_only: Bool) -> Unit with Net {
+    let total = bytes_len(read data)
+    match buf_new(512) {
+        err(_) => {
+        }
+        ok(hb0) => {
+            with var hb = hb0 {
+                var ok_hdr = is_ok(buf_append_slice(inout hb, str_slice("HTTP/1.1 ")))
+                ok_hdr = ok_hdr and is_ok(buf_append_int(inout hb, status))
+                ok_hdr = ok_hdr and is_ok(buf_append_slice(inout hb, str_slice(" OK\r\nContent-Type: ")))
+                ok_hdr = ok_hdr and is_ok(buf_append_bytes(inout hb, read content_type))
+                ok_hdr = ok_hdr and is_ok(buf_append_slice(inout hb, str_slice("\r\nContent-Length: ")))
+                ok_hdr = ok_hdr and is_ok(buf_append_int(inout hb, total))
+                ok_hdr = ok_hdr and is_ok(buf_append_slice(inout hb, str_slice("\r\nCache-Control: ")))
+                ok_hdr = ok_hdr and is_ok(buf_append_bytes(inout hb, read cache_ctl))
+                ok_hdr = ok_hdr and is_ok(buf_append_slice(inout hb, str_slice("\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n")))
+                if ok_hdr and is_ok(tcp_send_buf(read stream, read hb)) and not head_only {
+                    match buf_new(65536) {
+                        err(_) => {
+                        }
+                        ok(cb0) => {
+                            with var chunk = cb0 {
+                                var off = 0
+                                while off < total {
+                                    var step = total -% off
+                                    if step > 65536 {
+                                        step = 65536
+                                    }
+                                    buf_clear(inout chunk)
+                                    match bytes_slice(read data, off, step) {
+                                        err(_) => {
+                                            break
+                                        }
+                                        ok(csl) => {
+                                            if not is_ok(buf_append_slice(inout chunk, csl)) {
+                                                break
+                                            }
+                                            if not is_ok(tcp_send_buf(read stream, read chunk)) {
+                                                break
+                                            }
+                                        }
+                                    }
+                                    off = off +% step
+                                }
+                            } close buf_free(take chunk)
+                        }
+                    }
+                }
+            } close buf_free(take hb)
+        }
+    }
+}
+
+fn read_dir_file_capped(dir_path: read Bytes, rel_name: read Bytes, max_bytes: Int) -> Result(Bytes, ServerError) with Files {
+    with d = try map_err(dir_open(read dir_path), |_| => ServerError.Io) {
+        with f = try map_err(dir_open_file(read d, read rel_name, 0), |_| => ServerError.Io) {
+            with var out = try map_err(buf_new(4096), |_| => ServerError.Oom) {
+                with var tmp = try map_err(buf_new(16384), |_| => ServerError.Oom) {
+                    while true {
+                        buf_clear(inout tmp)
+                        let n = try map_err(file_read_chunk(read f, inout tmp, 16384), |_| => ServerError.Io)
+                        if n == 0 {
+                            break
+                        }
+                        if buf_len(read out) +% n > max_bytes {
+                            return err(ServerError.MeshTooLarge)
+                        }
+                        let tsl = try map_err(buf_slice(read tmp, 0, n), |_| => ServerError.Oom)
+                        try map_err(buf_append_slice(inout out, tsl), |_| => ServerError.Oom)
+                    }
+                    let osl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => ServerError.Oom)
+                    return map_err(bytes_from_slice(osl), |_| => ServerError.Oom)
+                } close buf_free(take tmp)
+            } close buf_free(take out)
+        } close file_close(take f)
+    } close dir_close(take d)
+}
+
+fn static_mime_for_rel(rel: read Bytes) -> Bytes {
+    match bytes_slice(read rel, 0, bytes_len(read rel)) {
+        ok(sl) => {
+            if Str.ends_with(sl, str_slice(".html")) {
+                return "text/html; charset=utf-8"
+            }
+            if Str.ends_with(sl, str_slice(".css")) {
+                return "text/css; charset=utf-8"
+            }
+            if Str.ends_with(sl, str_slice(".js")) {
+                return "application/javascript; charset=utf-8"
+            }
+            if Str.ends_with(sl, str_slice(".png")) {
+                return "image/png"
+            }
+            return "application/octet-stream"
+        }
+        err(_) => {
+            return "application/octet-stream"
+        }
+    }
+}
+
+fn is_safe_single_filename(name: read Bytes) -> Bool {
+    let n = bytes_len(read name)
+    if n <= 0 or n > 128 {
+        return false
+    }
+    match bytes_slice(read name, 0, n) {
+        err(_) => {
+            return false
+        }
+        ok(sl) => {
+            for i in 0 .. n {
+                let c = unwrap_or(slice_byte_at(sl, i), 0)
+                let ok_c = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c == 45 or c == 46
+                if not ok_c {
+                    return false
+                }
+            }
+            if Str.contains(sl, str_slice("..")) {
+                return false
+            }
+            return true
+        }
+    }
+}
+
+fn strip_query[r](target: Slice(r)) -> Slice(r) {
+    let n = slice_len(target)
+    for i in 0 .. n {
+        if unwrap_or(slice_byte_at(target, i), 0) == 63 {
+            match slice_sub_checked(target, 0, i) {
+                ok(sub) => {
+                    return sub
+                }
+                err(_) => {
+                    return target
+                }
+            }
+        }
+    }
+    return target
+}
+
+fn extract_json_str_field(body_raw: read Bytes, key: read Bytes, fallback: read Bytes) -> Bytes {
+    match bytes_slice(read body_raw, 0, bytes_len(read body_raw)) {
+        err(_) => {
+            return unwrap_or(bytes_clone(read fallback), "")
+        }
+        ok(bsl) => {
+            match Json.parse(bsl) {
+                err(_) => {
+                    return unwrap_or(bytes_clone(read fallback), "")
+                }
+                ok(d0) => {
+                    with doc = d0 {
+                        let root = Json.root_idx(read doc)
+                        match Json.obj_get(read doc, root, read key) {
+                            ok(idx) => {
+                                match Json.get_node(read doc, idx) {
+                                    ok(jv) => {
+                                        match jv {
+                                            JsonVal.JStr(sv) => {
+                                                return unwrap_or(bytes_clone(read sv), "")
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                    } close Json.free_doc(take doc)
+                }
+            }
+        }
+    }
+    return unwrap_or(bytes_clone(read fallback), "")
+}
+
+fn handle_session_post[r](stream: read TcpStream, headers_block: Slice(r), body_raw: read Bytes, cfg: read ServerConfig) -> Unit with Net {
+    if not check_host_pinned(headers_block, read cfg.expected_host) or not check_not_cross_site(headers_block) or not check_origin_header(headers_block, read cfg.public_origin, true) {
+        send_json_status(read stream, 403, "{\"ok\":false,\"error\":\"forbidden\"}")
+        return ()
+    }
+    match bytes_slice(read body_raw, 0, bytes_len(read body_raw)) {
+        err(_) => {
+            send_json_status(read stream, 400, "{\"ok\":false,\"error\":\"invalid_json\"}")
+            return ()
+        }
+        ok(bsl) => {
+            match Json.parse(bsl) {
+                err(_) => {
+                    send_json_status(read stream, 400, "{\"ok\":false,\"error\":\"invalid_json\"}")
+                    return ()
+                }
+                ok(d0) => {
+                    with doc = d0 {
+                        let root = Json.root_idx(read doc)
+                        var tok_ok = false
+                        match Json.obj_get(read doc, root, "token") {
+                            ok(tidx) => {
+                                match Json.get_node(read doc, tidx) {
+                                    ok(jv) => {
+                                        match jv {
+                                            JsonVal.JStr(ts) => {
+                                                match bytes_slice(read ts, 0, bytes_len(read ts)) {
+                                                    ok(tsl) => {
+                                                        match bytes_slice(read cfg.session_token, 0, bytes_len(read cfg.session_token)) {
+                                                            ok(esl) => {
+                                                                tok_ok = Crypto.ct_eq(tsl, esl)
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                    }
+                                    err(_) => {
+                                    }
+                                }
+                            }
+                            err(_) => {
+                            }
+                        }
+                        if not tok_ok {
+                            send_json_status(read stream, 401, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                            return ()
+                        }
+                        match buf_new(160) {
+                            err(_) => {
+                                send_json_status(read stream, 500, "{\"ok\":false,\"error\":\"oom\"}")
+                                return ()
+                            }
+                            ok(ck0) => {
+                                with var ck = ck0 {
+                                    var ok_ck = is_ok(buf_append_slice(inout ck, str_slice("mist_session=")))
+                                    ok_ck = ok_ck and is_ok(buf_append_bytes(inout ck, read cfg.session_token))
+                                    ok_ck = ok_ck and is_ok(buf_append_slice(inout ck, str_slice("; Path=/; HttpOnly; SameSite=Strict")))
+                                    if cfg.is_https {
+                                        ok_ck = ok_ck and is_ok(buf_append_slice(inout ck, str_slice("; Secure")))
+                                    }
+                                    match buf_slice(read ck, 0, buf_len(read ck)) {
+                                        err(_) => {
+                                            send_json_status(read stream, 500, "{\"ok\":false,\"error\":\"oom\"}")
+                                        }
+                                        ok(cksl) => {
+                                            match bytes_from_slice(cksl) {
+                                                err(_) => {
+                                                    send_json_status(read stream, 500, "{\"ok\":false,\"error\":\"oom\"}")
+                                                }
+                                                ok(ck_val) => {
+                                                    match list_new(HttpHeader, 4) {
+                                                        err(_) => {
+                                                            send_json_status(read stream, 500, "{\"ok\":false,\"error\":\"oom\"}")
+                                                        }
+                                                        ok(h0) => {
+                                                            with var hdrs = h0 {
+                                                                _ = list_push(inout hdrs, HttpHeader { name: "Set-Cookie", val: ck_val })
+                                                                _ = list_push(inout hdrs, HttpHeader { name: "X-Content-Type-Options", val: "nosniff" })
+                                                                _ = list_push(inout hdrs, HttpHeader { name: "Cache-Control", val: "no-store" })
+                                                                if cfg.read_only {
+                                                                    send_http_simple(read stream, 200, "application/json", read hdrs, "{\"ok\":true,\"read_only\":true}")
+                                                                } else {
+                                                                    send_http_simple(read stream, 200, "application/json", read hdrs, "{\"ok\":true,\"read_only\":false}")
+                                                                }
+                                                            } close list_free(take hdrs)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } close buf_free(take ck)
+                            }
+                        }
+                    } close Json.free_doc(take doc)
+                }
+            }
+        }
+    }
+}
+
+fn dispatch_mailbox_cmd(hub_c: Cown(PlayHub), kind: Int, payload: read Bytes) -> MailboxResp with Clock {
+    var claimed = false
+    for attempt in 0 .. 1000 {
+        let got = when (inout hub_c) {
+            if not hub_c.running {
+                yield 2
+            } else if not hub_c.cmd_busy {
+                match bytes_clone(read payload) {
+                    ok(pc) => {
+                        hub_c.cmd_busy = true
+                        hub_c.cmd_kind = kind
+                        hub_c.cmd_payload = pc
+                        hub_c.cmd_done = false
+                        hub_c.cmd_status = 500
+                        hub_c.cmd_resp_json = ""
+                        yield 1
+                    }
+                    err(_) => {
+                        yield 2
+                    }
+                }
+            } else {
+                yield 0
+            }
+        }
+        if got == 1 {
+            claimed = true
+            break
+        }
+        if got == 2 {
+            return MailboxResp { status: 503, body: "{\"ok\":false,\"error\":\"server_stopping\"}" }
+        }
+        _ = clock_sleep_ms(2)
+    }
+    if not claimed {
+        return MailboxResp { status: 503, body: "{\"ok\":false,\"error\":\"busy\"}" }
+    }
+    for wait_i in 0 .. 4000 {
+        let res = when (inout hub_c) {
+            if hub_c.cmd_done or not hub_c.running {
+                let st = hub_c.cmd_status
+                let body_c = unwrap_or(bytes_clone(read hub_c.cmd_resp_json), "{\"ok\":false,\"error\":\"oom\"}")
+                hub_c.cmd_busy = false
+                hub_c.cmd_kind = HUB_CMD_NONE
+                hub_c.cmd_done = false
+                yield MailboxResp { status: st, body: body_c }
+            } else {
+                yield MailboxResp { status: -1, body: "" }
+            }
+        }
+        if res.status >= 0 {
+            return res
+        }
+        _ = clock_sleep_ms(2)
+    }
+    when (inout hub_c) {
+        hub_c.cmd_busy = false
+        hub_c.cmd_kind = HUB_CMD_NONE
+        hub_c.cmd_done = false
+    }
+    return MailboxResp { status: 504, body: "{\"ok\":false,\"error\":\"timeout\"}" }
+}
+
+fn run_ws_session(stream: read TcpStream, hub_c: Cown(PlayHub), cfg: read ServerConfig, rx_init: read ByteBuf) -> Unit with Net, Clock {
+    match buf_new(4096) {
+        err(_) => {
+            return ()
+        }
+        ok(rx0) => {
+            with var rx = rx0 {
+                if buf_len(read rx_init) > 0 {
+                    match buf_slice(read rx_init, 0, buf_len(read rx_init)) {
+                        ok(isl) => {
+                            _ = buf_append_slice(inout rx, isl)
+                        }
+                        err(_) => {
+                        }
+                    }
+                }
+                match buf_new(4096) {
+                    err(_) => {
+                        return ()
+                    }
+                    ok(tx0) => {
+                        with var tx = tx0 {
+                            var sent_seq = 0
+                            var alive = true
+                            while alive {
+                                _ = tcp_set_timeout(read stream, 15)
+                                match tcp_recv_buf(read stream, inout rx, 4096) {
+                                    ok(n) => {
+                                        if n == 0 {
+                                            alive = false
+                                            break
+                                        }
+                                    }
+                                    err(ec) => {
+                                        if ec != 12 {
+                                            alive = false
+                                            break
+                                        }
+                                    }
+                                }
+                                while alive and buf_len(read rx) >= 2 {
+                                    match Ws.decode_client_frame(read rx, MAX_WS_CLIENT_PAYLOAD) {
+                                        err(we) => {
+                                            match we {
+                                                WsError.Incomplete => {
+                                                    break
+                                                }
+                                                _ => {
+                                                    alive = false
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        ok(df) => {
+                                            _ = buf_consume_front(inout rx, df.consumed)
+                                            if df.opcode == WS_OP_CLOSE {
+                                                buf_clear(inout tx)
+                                                if is_ok(Ws.encode_server_frame(WS_OP_CLOSE, "", inout tx)) {
+                                                    _ = tcp_set_timeout(read stream, cfg.ws_send_timeout_ms)
+                                                    _ = tcp_send_buf(read stream, read tx)
+                                                }
+                                                alive = false
+                                                break
+                                            } else if df.opcode == WS_OP_PING {
+                                                buf_clear(inout tx)
+                                                if is_ok(Ws.encode_server_frame(WS_OP_PONG, read df.payload, inout tx)) {
+                                                    _ = tcp_set_timeout(read stream, cfg.ws_send_timeout_ms)
+                                                    if not is_ok(tcp_send_buf(read stream, read tx)) {
+                                                        alive = false
+                                                        break
+                                                    }
+                                                }
+                                            } else if df.opcode == WS_OP_BIN {
+                                                match Ws.decode_input_wire(read df.payload) {
+                                                    ok(iw) => {
+                                                        let iw_seq = iw.seq
+                                                        let iw_mx = iw.move_x_q
+                                                        let iw_mz = iw.move_z_q
+                                                        let iw_bt = iw.buttons
+                                                        when (inout hub_c) {
+                                                            hub_c.has_input = true
+                                                            hub_c.input_seq = iw_seq
+                                                            hub_c.input_move_x = iw_mx
+                                                            hub_c.input_move_z = iw_mz
+                                                            hub_c.input_buttons = iw_bt
+                                                        }
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if not alive {
+                                    break
+                                }
+                                let poll = when (read hub_c) {
+                                    if not hub_c.running {
+                                        yield WsPollOut { running: false, has_pkt: false, seq: sent_seq, pkt: "" }
+                                    } else if hub_c.latest_seq > sent_seq and bytes_len(read hub_c.latest_pkt) > 0 {
+                                        match bytes_clone(read hub_c.latest_pkt) {
+                                            ok(pc) => {
+                                                yield WsPollOut { running: true, has_pkt: true, seq: hub_c.latest_seq, pkt: pc }
+                                            }
+                                            err(_) => {
+                                                yield WsPollOut { running: true, has_pkt: false, seq: sent_seq, pkt: "" }
+                                            }
+                                        }
+                                    } else {
+                                        yield WsPollOut { running: true, has_pkt: false, seq: sent_seq, pkt: "" }
+                                    }
+                                }
+                                if not poll.running {
+                                    break
+                                }
+                                if poll.has_pkt {
+                                    buf_clear(inout tx)
+                                    if not is_ok(Ws.encode_server_frame(WS_OP_BIN, read poll.pkt, inout tx)) {
+                                        break
+                                    }
+                                    _ = tcp_set_timeout(read stream, cfg.ws_send_timeout_ms)
+                                    match tcp_send_buf(read stream, read tx) {
+                                        ok(_) => {
+                                            sent_seq = poll.seq
+                                        }
+                                        err(_) => {
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        } close buf_free(take tx)
+                    }
+                }
+            } close buf_free(take rx)
+        }
+    }
+}
+
+fn encode_hub_state_json(hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Bytes {
+    return when (read hub_c) {
+        match buf_new(512) {
+            err(_) => {
+                yield "{\"ok\":false}"
+            }
+            ok(b0) => {
+                with var b = b0 {
+                    var ok_b = is_ok(buf_append_slice(inout b, str_slice("{\"ok\":true,\"tick\":")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, hub_c.latest_tick))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"seq\":")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, hub_c.latest_seq))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"paused\":")))
+                    ok_b = ok_b and is_ok(Fmt.append_bool(inout b, hub_c.paused))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"read_only\":")))
+                    ok_b = ok_b and is_ok(Fmt.append_bool(inout b, cfg.read_only))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"max_recorded_tick\":")))
+                    ok_b = ok_b and is_ok(buf_append_int(inout b, hub_c.max_recorded_tick))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"tick_digest_64\":")))
+                    ok_b = ok_b and is_ok(Replay.append_json_escaped(inout b, read hub_c.latest_digest))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"scene_name\":")))
+                    ok_b = ok_b and is_ok(Replay.append_json_escaped(inout b, read hub_c.scene_name))
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"meshes\":[")))
+                    let mn = list_len(read hub_c.mesh_blobs)
+                    for i in 0 .. mn {
+                        if i > 0 {
+                            ok_b = ok_b and is_ok(buf_push_byte(inout b, 44))
+                        }
+                        match list_get(read hub_c.mesh_blobs, i) {
+                            ok(me) => {
+                                ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice("{\"model_id\":")))
+                                ok_b = ok_b and is_ok(buf_append_int(inout b, me.model_id))
+                                ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice(",\"mesh_sha256\":")))
+                                ok_b = ok_b and is_ok(Replay.append_json_escaped(inout b, read me.mesh_sha256))
+                                ok_b = ok_b and is_ok(buf_push_byte(inout b, 125))
+                            }
+                            err(_) => {
+                            }
+                        }
+                    }
+                    ok_b = ok_b and is_ok(buf_append_slice(inout b, str_slice("]}")))
+                    if ok_b {
+                        match buf_slice(read b, 0, buf_len(read b)) {
+                            ok(sl) => {
+                                yield unwrap_or(bytes_from_slice(sl), "{\"ok\":false}")
+                            }
+                            err(_) => {
+                                yield "{\"ok\":false}"
+                            }
+                        }
+                    } else {
+                        yield "{\"ok\":false}"
+                    }
+                } close buf_free(take b)
+            }
+        }
+    }
+}
+
+fn find_mesh_blob_by_sha(hub_c: Cown(PlayHub), sha: read Bytes) -> Bytes {
+    return when (read hub_c) {
+        let n = list_len(read hub_c.mesh_blobs)
+        var found: Bytes = ""
+        for i in 0 .. n {
+            match list_get(read hub_c.mesh_blobs, i) {
+                ok(me) => {
+                    if bytes_eq(read me.mesh_sha256, read sha) {
+                        found = unwrap_or(bytes_clone(read me.blob), "")
+                        break
+                    }
+                }
+                err(_) => {
+                }
+            }
+        }
+        yield found
+    }
+}
+
+fn handle_client_conn(stream: take TcpStream, hub_c: Cown(PlayHub), cfg: read ServerConfig) -> Unit with Net, Files, Clock {
+    with s = stream {
+        _ = tcp_set_timeout(read s, 2000)
+        match buf_new(4096) {
+            err(_) => {
+            }
+            ok(rx0) => {
+                with var rx = rx0 {
+                    var parsed_ok = false
+                    var req_total = 0
+                    while buf_len(read rx) < MAX_HTTP_REQ_BYTES {
+                        match tcp_recv_buf(read s, inout rx, 4096) {
+                            err(_) => {
+                                break
+                            }
+                            ok(n) => {
+                                if n == 0 {
+                                    break
+                                }
+                                match buf_slice(read rx, 0, buf_len(read rx)) {
+                                    err(_) => {
+                                        break
+                                    }
+                                    ok(rsl) => {
+                                        match Http.parse_request(rsl) {
+                                            ok(rv) => {
+                                                parsed_ok = true
+                                                req_total = rv.total_len
+                                                break
+                                            }
+                                            err(he) => {
+                                                match he {
+                                                    HttpError.Incomplete => {
+                                                    }
+                                                    _ => {
+                                                        send_json_status(read s, 400, "{\"ok\":false,\"error\":\"bad_request\"}")
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if parsed_ok {
+                        var is_ws_upgrade = false
+                        match buf_slice(read rx, 0, buf_len(read rx)) {
+                            err(_) => {
+                            }
+                            ok(rsl) => {
+                                match Http.parse_request(rsl) {
+                                    err(_) => {
+                                    }
+                                    ok(rv) => {
+                                        let path_sl = strip_query(rv.target)
+                                        var body_bytes: Bytes = ""
+                                        if rv.is_chunked {
+                                            match slice_sub_checked(rsl, rv.body_offset, rv.total_len -% rv.body_offset) {
+                                                ok(csl) => {
+                                                    match buf_new(1024) {
+                                                        ok(db0) => {
+                                                            with var db = db0 {
+                                                                if is_ok(Http.decode_chunked(csl, inout db)) {
+                                                                    match buf_slice(read db, 0, buf_len(read db)) {
+                                                                        ok(dsl) => {
+                                                                            body_bytes = unwrap_or(bytes_from_slice(dsl), "")
+                                                                        }
+                                                                        err(_) => {
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } close buf_free(take db)
+                                                        }
+                                                        err(_) => {
+                                                        }
+                                                    }
+                                                }
+                                                err(_) => {
+                                                }
+                                            }
+                                        } else if rv.content_length > 0 {
+                                            match slice_sub_checked(rsl, rv.body_offset, rv.content_length) {
+                                                ok(bsl) => {
+                                                    body_bytes = unwrap_or(bytes_from_slice(bsl), "")
+                                                }
+                                                err(_) => {
+                                                }
+                                            }
+                                        }
+                                        let is_get = slice_eq(rv.method, str_slice("GET"))
+                                        let is_head = slice_eq(rv.method, str_slice("HEAD"))
+                                        let is_post = slice_eq(rv.method, str_slice("POST"))
+                                        if is_post and slice_eq(path_sl, str_slice("/api/session")) {
+                                            handle_session_post(read s, rv.headers_block, read body_bytes, read cfg)
+                                        } else if is_get and slice_eq(path_sl, str_slice("/ws")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                var ws_ok = false
+                                                var ws_key_b: Bytes = ""
+                                                match Http.header_get(rv.headers_block, str_slice("Upgrade")) {
+                                                    ok(upg) => {
+                                                        if Ws.slice_eq_ascii_ci(upg, str_slice("websocket")) {
+                                                            match Http.header_get(rv.headers_block, str_slice("Connection")) {
+                                                                ok(conn) => {
+                                                                    if Ws.header_contains_token_ci(conn, str_slice("upgrade")) {
+                                                                        match Http.header_get(rv.headers_block, str_slice("Sec-WebSocket-Version")) {
+                                                                            ok(ver) => {
+                                                                                if slice_eq(ver, str_slice("13")) {
+                                                                                    match Http.header_get(rv.headers_block, str_slice("Sec-WebSocket-Key")) {
+                                                                                        ok(wk) => {
+                                                                                            if slice_len(wk) > 0 {
+                                                                                                match Ws.compute_accept_key(wk) {
+                                                                                                    ok(ak) => {
+                                                                                                        ws_key_b = ak
+                                                                                                        ws_ok = true
+                                                                                                    }
+                                                                                                    err(_) => {
+                                                                                                    }
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                        err(_) => {
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                            err(_) => {
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                err(_) => {
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    err(_) => {
+                                                    }
+                                                }
+                                                if not ws_ok {
+                                                    send_json_status(read s, 400, "{\"ok\":false,\"error\":\"bad_websocket_upgrade\"}")
+                                                } else {
+                                                    match buf_new(256) {
+                                                        err(_) => {
+                                                        }
+                                                        ok(hs0) => {
+                                                            with var hs = hs0 {
+                                                                if is_ok(Ws.write_handshake_101(inout hs, read ws_key_b)) and is_ok(tcp_send_buf(read s, read hs)) {
+                                                                    is_ws_upgrade = true
+                                                                }
+                                                            } close buf_free(take hs)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if is_post and Str.starts_with(path_sl, str_slice("/api/control/")) {
+                                            let cac = check_control_auth(rv.headers_block, read cfg)
+                                            if cac != 200 {
+                                                send_json_status(read s, 401, "{\"ok\":false,\"error\":\"control_unauthorized\"}")
+                                            } else if slice_eq(path_sl, str_slice("/api/control/shutdown")) {
+                                                when (inout hub_c) {
+                                                    hub_c.running = false
+                                                }
+                                                send_json_status(read s, 200, "{\"ok\":true}")
+                                            } else if slice_eq(path_sl, str_slice("/api/control/pins/list")) {
+                                                let st_filter = extract_json_str_field(read body_bytes, "status", "all")
+                                                match Pins.load_manifest_file() {
+                                                    err(_) => {
+                                                        send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
+                                                    }
+                                                    ok(m0) => {
+                                                        with m = m0 {
+                                                            match Pins.encode_pin_list_response_json(read m, read st_filter) {
+                                                                ok(js) => {
+                                                                    send_json_status(read s, 200, read js)
+                                                                }
+                                                                err(_) => {
+                                                                    send_json_status(read s, 500, "{\"ok\":false,\"error\":\"encode_failed\"}")
+                                                                }
+                                                            }
+                                                        } close Pins.free_manifest(take m)
+                                                    }
+                                                }
+                                            } else if slice_eq(path_sl, str_slice("/api/control/pins/show")) {
+                                                let want_id = extract_json_str_field(read body_bytes, "id", "")
+                                                match Pins.load_manifest_file() {
+                                                    err(_) => {
+                                                        send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
+                                                    }
+                                                    ok(m0) => {
+                                                        with m = m0 {
+                                                            match Pins.encode_pin_show_response_json(read m, read want_id) {
+                                                                ok(js) => {
+                                                                    send_json_status(read s, 200, read js)
+                                                                }
+                                                                err(_) => {
+                                                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"pin_not_found\"}")
+                                                                }
+                                                            }
+                                                        } close Pins.free_manifest(take m)
+                                                    }
+                                                }
+                                            } else if slice_eq(path_sl, str_slice("/api/control/pins/resolve")) {
+                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PIN_RESOLVE, read body_bytes)
+                                                send_json_status(read s, mr.status, read mr.body)
+                                            } else {
+                                                send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                            }
+                                        } else if (is_get or is_head) and slice_eq(path_sl, str_slice("/api/state")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                let st_js = encode_hub_state_json(hub_c, read cfg)
+                                                send_json_status(read s, 200, read st_js)
+                                            }
+                                        } else if (is_get or is_head) and Str.starts_with(path_sl, str_slice("/api/meshes/")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                let sha_len = slice_len(path_sl) -% 12
+                                                match slice_sub_checked(path_sl, 12, sha_len) {
+                                                    err(_) => {
+                                                        send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                                    }
+                                                    ok(shasl) => {
+                                                        let sha_b = unwrap_or(bytes_from_slice(shasl), "")
+                                                        let blob = find_mesh_blob_by_sha(hub_c, read sha_b)
+                                                        if bytes_len(read blob) == 0 {
+                                                            send_json_status(read s, 404, "{\"ok\":false,\"error\":\"mesh_not_found\"}")
+                                                        } else {
+                                                            send_binary_chunked_len(read s, 200, "application/octet-stream", "public, max-age=31536000, immutable", read blob, is_head)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if (is_get or is_head) and slice_eq(path_sl, str_slice("/api/pins")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                match Pins.load_manifest_file() {
+                                                    err(_) => {
+                                                        send_json_status(read s, 500, "{\"ok\":false,\"error\":\"manifest_read_failed\"}")
+                                                    }
+                                                    ok(m0) => {
+                                                        with m = m0 {
+                                                            match Pins.encode_pin_list_response_json(read m, "all") {
+                                                                ok(js) => {
+                                                                    send_json_status(read s, 200, read js)
+                                                                }
+                                                                err(_) => {
+                                                                    send_json_status(read s, 500, "{\"ok\":false,\"error\":\"encode_failed\"}")
+                                                                }
+                                                            }
+                                                        } close Pins.free_manifest(take m)
+                                                    }
+                                                }
+                                            }
+                                        } else if is_get and Str.starts_with(path_sl, str_slice("/api/pins/artifacts/")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, false)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                let fn_len = slice_len(path_sl) -% 20
+                                                match slice_sub_checked(path_sl, 20, fn_len) {
+                                                    err(_) => {
+                                                        send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                                    }
+                                                    ok(fnsl) => {
+                                                        let fname = unwrap_or(bytes_from_slice(fnsl), "")
+                                                        if not is_safe_single_filename(read fname) or not Str.ends_with(fnsl, str_slice(".png")) {
+                                                            send_json_status(read s, 400, "{\"ok\":false,\"error\":\"invalid_artifact\"}")
+                                                        } else {
+                                                            match read_dir_file_capped(".mist/pins", read fname, MAX_STATIC_ASSET_BYTES) {
+                                                                ok(png_b) => {
+                                                                    send_binary_chunked_len(read s, 200, "image/png", "no-store", read png_b, false)
+                                                                }
+                                                                err(_) => {
+                                                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"artifact_not_found\"}")
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if is_post and slice_eq(path_sl, str_slice("/api/play/control")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PLAY_CTRL, read body_bytes)
+                                                send_json_status(read s, mr.status, read mr.body)
+                                            }
+                                        } else if is_post and slice_eq(path_sl, str_slice("/api/pick")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else {
+                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PICK, read body_bytes)
+                                                send_json_status(read s, mr.status, read mr.body)
+                                            }
+                                        } else if is_post and slice_eq(path_sl, str_slice("/api/pins")) {
+                                            let ac = check_browser_auth(rv.headers_block, read cfg, true)
+                                            if ac != 200 {
+                                                send_json_status(read s, ac, "{\"ok\":false,\"error\":\"unauthorized\"}")
+                                            } else if cfg.read_only {
+                                                send_json_status(read s, 403, "{\"ok\":false,\"error\":\"read_only\"}")
+                                            } else {
+                                                let mr = dispatch_mailbox_cmd(hub_c, HUB_CMD_PIN_CREATE, read body_bytes)
+                                                send_json_status(read s, mr.status, read mr.body)
+                                            }
+                                        } else if is_get {
+                                            if not check_host_pinned(rv.headers_block, read cfg.expected_host) {
+                                                send_json_status(read s, 403, "{\"ok\":false,\"error\":\"forbidden_host\"}")
+                                            } else {
+                                                var rel_name: Bytes = ""
+                                                if slice_eq(path_sl, str_slice("/")) {
+                                                    rel_name = "index.html"
+                                                } else if slice_len(path_sl) > 1 and unwrap_or(slice_byte_at(path_sl, 0), 0) == 47 {
+                                                    match slice_sub_checked(path_sl, 1, slice_len(path_sl) -% 1) {
+                                                        ok(sub) => {
+                                                            rel_name = unwrap_or(bytes_from_slice(sub), "")
+                                                        }
+                                                        err(_) => {
+                                                        }
+                                                    }
+                                                }
+                                                if not is_safe_single_filename(read rel_name) {
+                                                    send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                                } else {
+                                                    match read_dir_file_capped(read cfg.web_dir_path, read rel_name, MAX_STATIC_ASSET_BYTES) {
+                                                        ok(asset) => {
+                                                            let mime = static_mime_for_rel(read rel_name)
+                                                            send_binary_chunked_len(read s, 200, read mime, "no-store", read asset, false)
+                                                        }
+                                                        err(_) => {
+                                                            send_json_status(read s, 404, "{\"ok\":false,\"error\":\"not_found\"}")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            send_json_status(read s, 405, "{\"ok\":false,\"error\":\"method_not_allowed\"}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if is_ws_upgrade {
+                            _ = buf_consume_front(inout rx, req_total)
+                            run_ws_session(read s, hub_c, read cfg, read rx)
+                        }
+                    }
+                } close buf_free(take rx)
+            }
+        }
+    } close tcp_close_stream(take s)
+    when (inout hub_c) {
+        if hub_c.active_clients > 0 {
+            hub_c.active_clients = hub_c.active_clients -% 1
+        }
+    }
+}
+
+pub fn serve_play_loop(listener: read TcpListener, hub_c: Cown(PlayHub), cfg: ServerConfig) -> Unit with Net, Files, Clock {
+    scope {
+        while true {
+            let keep_going = when (read hub_c) {
+                yield hub_c.running
+            }
+            if not keep_going {
+                break
+            }
+            match tcp_accept_for(read listener, 40) {
+                ok(stream) => {
+                    let admitted = when (inout hub_c) {
+                        if hub_c.active_clients < hub_c.max_clients {
+                            hub_c.active_clients = hub_c.active_clients +% 1
+                            yield true
+                        } else {
+                            yield false
+                        }
+                    }
+                    if admitted {
+                        spawn [take stream, hub_c, cfg] {
+                            handle_client_conn(take stream, hub_c, read cfg)
+                        }
+                    } else {
+                        with s = stream {
+                            send_json_status(read s, 503, "{\"ok\":false,\"error\":\"too_many_clients\"}")
+                        } close tcp_close_stream(take s)
+                    }
+                }
+                err(ec) => {
+                    if ec != 12 {
+                        _ = clock_sleep_ms(5)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn send_raw_http_exchange(port: Int, raw_req: read Bytes) -> Result(Bytes, ServerError) with Net {
+    with s = try map_err(tcp_connect_local(port), |_| => ServerError.Io) {
+        _ = tcp_set_timeout(read s, 2000)
+        _ = try map_err(tcp_send(read s, read raw_req), |_| => ServerError.Io)
+        with var out = try map_err(buf_new(2048), |_| => ServerError.Oom) {
+            while buf_len(read out) < 65536 {
+                match tcp_recv_buf(read s, inout out, 2048) {
+                    ok(n) => {
+                        if n == 0 {
+                            break
+                        }
+                    }
+                    err(_) => {
+                        break
+                    }
+                }
+            }
+            let sl = try map_err(buf_slice(read out, 0, buf_len(read out)), |_| => ServerError.Oom)
+            return map_err(bytes_from_slice(sl), |_| => ServerError.Oom)
+        } close buf_free(take out)
+    } close tcp_close_stream(take s)
+}
+
+fn bytes_has_sub(hay: read Bytes, needle: Slice(static)) -> Bool {
+    match bytes_slice(read hay, 0, bytes_len(read hay)) {
+        ok(sl) => {
+            return Str.contains(sl, needle)
+        }
+        err(_) => {
+            return false
+        }
+    }
+}
+
+fn build_port_req(p1: Slice(static), port: Int, p2: Slice(static)) -> Result(Bytes, ServerError) {
+    with var b = try map_err(buf_new(256), |_| => ServerError.Oom) {
+        try map_err(buf_append_slice(inout b, p1), |_| => ServerError.Oom)
+        try map_err(buf_append_int(inout b, port), |_| => ServerError.Oom)
+        try map_err(buf_append_slice(inout b, p2), |_| => ServerError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ServerError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ServerError.Oom)
+    } close buf_free(take b)
+}
+
+fn build_origin_port_req(p1: Slice(static), port: Int, p2: Slice(static), p3: Slice(static)) -> Result(Bytes, ServerError) {
+    with var b = try map_err(buf_new(512), |_| => ServerError.Oom) {
+        try map_err(buf_append_slice(inout b, p1), |_| => ServerError.Oom)
+        try map_err(buf_append_int(inout b, port), |_| => ServerError.Oom)
+        try map_err(buf_append_slice(inout b, p2), |_| => ServerError.Oom)
+        try map_err(buf_append_int(inout b, port), |_| => ServerError.Oom)
+        try map_err(buf_append_slice(inout b, p3), |_| => ServerError.Oom)
+        let sl = try map_err(buf_slice(read b, 0, buf_len(read b)), |_| => ServerError.Oom)
+        return map_err(bytes_from_slice(sl), |_| => ServerError.Oom)
+    } close buf_free(take b)
+}
+
+fn append_masked_client_frame(opcode: Int, payload: read Bytes, out: inout ByteBuf) -> Result(Unit, ServerError) {
+    let plen = bytes_len(read payload)
+    try map_err(buf_push_byte(inout out, 128 | (opcode & 15)), |_| => ServerError.Oom)
+    try map_err(buf_push_byte(inout out, 128 | (plen & 127)), |_| => ServerError.Oom)
+    try map_err(buf_push_byte(inout out, 55), |_| => ServerError.Oom)
+    try map_err(buf_push_byte(inout out, 19), |_| => ServerError.Oom)
+    try map_err(buf_push_byte(inout out, 91), |_| => ServerError.Oom)
+    try map_err(buf_push_byte(inout out, 165), |_| => ServerError.Oom)
+    let psl = try map_err(bytes_slice(read payload, 0, plen), |_| => ServerError.Oom)
+    for i in 0 .. plen {
+        let b = unwrap_or(slice_byte_at(psl, i), 0)
+        var mk = 55
+        let k = i & 3
+        if k == 1 {
+            mk = 19
+        } else if k == 2 {
+            mk = 91
+        } else if k == 3 {
+            mk = 165
+        }
+        try map_err(buf_push_byte(inout out, (b ^ mk) & 255), |_| => ServerError.Oom)
+    }
+    return ok(())
+}
+
+fn run_ws_loopback_client(port: Int) -> Result(Bool, ServerError) with Net {
+    let req = try build_origin_port_req(str_slice("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:"), port, str_slice("\r\nOrigin: http://127.0.0.1:"), str_slice("\r\nCookie: mist_session=sess1234\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+    with s = try map_err(tcp_connect_local(port), |_| => ServerError.Io) {
+        _ = tcp_set_timeout(read s, 2000)
+        _ = try map_err(tcp_send(read s, read req), |_| => ServerError.Io)
+        with var rx = try map_err(buf_new(1024), |_| => ServerError.Oom) {
+            var got_101 = false
+            var got_pkt = false
+            for step in 0 .. 20 {
+                match tcp_recv_buf(read s, inout rx, 1024) {
+                    ok(n) => {
+                        if n == 0 {
+                            break
+                        }
+                        let sl = try map_err(buf_slice(read rx, 0, buf_len(read rx)), |_| => ServerError.Oom)
+                        if Str.contains(sl, str_slice("101 Switching Protocols")) and Str.contains(sl, str_slice("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) {
+                            got_101 = true
+                        }
+                        if Str.contains(sl, str_slice("PKT1")) {
+                            got_pkt = true
+                            break
+                        }
+                    }
+                    err(_) => {
+                        break
+                    }
+                }
+            }
+            if not got_101 or not got_pkt {
+                return ok(false)
+            }
+            let pbytes = try map_err(Ws.encode_input_wire(42, 1000, -500, 1, 0), |_| => ServerError.Oom)
+            with var frame = try map_err(buf_new(64), |_| => ServerError.Oom) {
+                try append_masked_client_frame(WS_OP_BIN, read pbytes, inout frame)
+                _ = try map_err(tcp_send_buf(read s, read frame), |_| => ServerError.Io)
+                buf_clear(inout frame)
+                try append_masked_client_frame(WS_OP_CLOSE, "", inout frame)
+                _ = tcp_send_buf(read s, read frame)
+            } close buf_free(take frame)
+            return ok(true)
+        } close buf_free(take rx)
+    } close tcp_close_stream(take s)
+}
+
+test "server origin parser multi-line cookie auth and evented loopback security" {
+    expect(not is_ok(parse_origin_config("0.0.0.0", 7420, "")))
+    match parse_origin_config("127.0.0.1", 7420, "") {
+        ok(oi) => {
+            expect(bytes_eq(read oi.expected_host, "127.0.0.1:7420"))
+            expect(bytes_eq(read oi.public_origin, "http://127.0.0.1:7420"))
+            expect(not oi.is_https)
+        }
+        err(_) => {
+            expect(false)
+        }
+    }
+    match parse_origin_config("0.0.0.0", 7420, "https://mist.example.com/") {
+        ok(oi) => {
+            expect(bytes_eq(read oi.expected_host, "mist.example.com"))
+            expect(bytes_eq(read oi.public_origin, "https://mist.example.com"))
+            expect(oi.is_https)
+        }
+        err(_) => {
+            expect(false)
+        }
+    }
+    let multi_cookie = str_slice("Host: 127.0.0.1:7420\r\nCookie: other=1\r\nCookie: foo=bar; mist_session=deadbeef\r\n")
+    expect(cookie_header_has_session(multi_cookie, "deadbeef"))
+    expect(not cookie_header_has_session(multi_cookie, "wrong"))
+    handle Net with Evented {
+        handle Files with MockFiles {
+            handle Clock with OsClock {
+                match tcp_listen_addr("127.0.0.1", 0) {
+                    err(_) => {
+                        expect(false)
+                    }
+                    ok(l0) => {
+                        with listener = l0 {
+                            let port = tcp_local_port(read listener)
+                            match parse_origin_config("127.0.0.1", port, "") {
+                                err(_) => {
+                                    expect(false)
+                                }
+                                ok(oi) => {
+                                    let cfg = ServerConfig { host: "127.0.0.1", port: port, public_origin: oi.public_origin, expected_host: oi.expected_host, is_https: false, web_dir_path: "web", session_token: "sess1234", control_token: "ctrl5678", read_only: false, max_clients: 8, ws_send_timeout_ms: 200 }
+                                    match new_play_hub(8, "test_scene") {
+                                        err(_) => {
+                                            expect(false)
+                                        }
+                                        ok(h0) => {
+                                            with cown hub_c = h0 {
+                                                when (inout hub_c) {
+                                                    _ = hub_add_mesh_blob(inout hub_c, 1, "abc123", "MSTM_PAYLOAD")
+                                                    hub_c.latest_pkt = "PKT1"
+                                                    hub_c.latest_seq = 1
+                                                }
+                                                scope {
+                                                    spawn [port, hub_c] {
+                                                        _ = clock_sleep_ms(30)
+                                                        var mask = 0
+                                                        match build_port_req(str_slice("GET /api/meshes/abc123 HTTP/1.1\r\nHost: 127.0.0.1:"), port, str_slice("\r\n\r\n")) {
+                                                            ok(req1) => {
+                                                                match send_raw_http_exchange(port, read req1) {
+                                                                    ok(rep) => {
+                                                                        if bytes_has_sub(read rep, str_slice("401")) {
+                                                                            mask = mask | 1
+                                                                        }
+                                                                    }
+                                                                    err(_) => {
+                                                                    }
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                        match build_port_req(str_slice("GET /api/meshes/abc123 HTTP/1.1\r\nHost: 127.0.0.1:"), port, str_slice("\r\nCookie: a=1\r\nCookie: b=2; mist_session=sess1234\r\nSec-Fetch-Site: same-origin\r\n\r\n")) {
+                                                            ok(req2) => {
+                                                                match send_raw_http_exchange(port, read req2) {
+                                                                    ok(rep) => {
+                                                                        if bytes_has_sub(read rep, str_slice("200 OK")) and bytes_has_sub(read rep, str_slice("MSTM_PAYLOAD")) {
+                                                                            mask = mask | 2
+                                                                        }
+                                                                    }
+                                                                    err(_) => {
+                                                                    }
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                        match build_port_req(str_slice("POST /api/session HTTP/1.1\r\nHost: 127.0.0.1:"), port, str_slice("\r\nOrigin: http://evil.example\r\nContent-Length: 20\r\n\r\n{\"token\":\"sess1234\"}")) {
+                                                            ok(req3) => {
+                                                                match send_raw_http_exchange(port, read req3) {
+                                                                    ok(rep) => {
+                                                                        if bytes_has_sub(read rep, str_slice("403")) {
+                                                                            mask = mask | 4
+                                                                        }
+                                                                    }
+                                                                    err(_) => {
+                                                                    }
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                        match build_origin_port_req(str_slice("POST /api/session HTTP/1.1\r\nHost: 127.0.0.1:"), port, str_slice("\r\nOrigin: http://127.0.0.1:"), str_slice("\r\nSec-Fetch-Site: same-origin\r\nContent-Length: 20\r\n\r\n{\"token\":\"sess1234\"}")) {
+                                                            ok(req4) => {
+                                                                match send_raw_http_exchange(port, read req4) {
+                                                                    ok(rep) => {
+                                                                        if bytes_has_sub(read rep, str_slice("200")) and bytes_has_sub(read rep, str_slice("Set-Cookie: mist_session=sess1234; Path=/; HttpOnly; SameSite=Strict")) {
+                                                                            mask = mask | 8
+                                                                        }
+                                                                    }
+                                                                    err(_) => {
+                                                                    }
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                        match run_ws_loopback_client(port) {
+                                                            ok(ws_res) => {
+                                                                if ws_res {
+                                                                    mask = mask | 16
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                        _ = clock_sleep_ms(30)
+                                                        let got_in = when (read hub_c) {
+                                                            yield hub_c.has_input and hub_c.input_seq == 42 and hub_c.input_move_x == 1000 and hub_c.input_move_z == -500
+                                                        }
+                                                        if got_in {
+                                                            mask = mask | 32
+                                                        }
+                                                        match build_port_req(str_slice("POST /api/control/shutdown HTTP/1.1\r\nHost: 127.0.0.1:"), port, str_slice("\r\nX-Mist-Control-Token: ctrl5678\r\nContent-Length: 2\r\n\r\n{}")) {
+                                                            ok(req5) => {
+                                                                match send_raw_http_exchange(port, read req5) {
+                                                                    ok(rep) => {
+                                                                        if bytes_has_sub(read rep, str_slice("200")) {
+                                                                            mask = mask | 64
+                                                                        }
+                                                                    }
+                                                                    err(_) => {
+                                                                    }
+                                                                }
+                                                            }
+                                                            err(_) => {
+                                                            }
+                                                        }
+                                                        let final_m = mask
+                                                        when (inout hub_c) {
+                                                            hub_c.scene_rev = final_m
+                                                        }
+                                                    }
+                                                    serve_play_loop(read listener, hub_c, cfg)
+                                                }
+                                                let final_score = when (read hub_c) {
+                                                    yield hub_c.scene_rev
+                                                }
+                                                expect_eq(final_score, 127)
+                                            } close free_play_hub(take hub_c)
+                                        }
+                                    }
+                                }
+                            }
+                        } close tcp_close_listener(take listener)
+                    }
+                }
+            }
+        }
+    }
+}
