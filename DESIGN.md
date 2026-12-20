@@ -1,6 +1,6 @@
 # Mist — Design Specification (`0.1.0-dev`)
 
-**Mist** is an AI-agent-first, deterministic 3D game engine written in pure [Rain `0.12.0-dev`](https://github.com/robertguss/rain), with baked-in procedural SDF/CSG 3D modeling and native Vercel Preview / Figma-style spatial and temporal Review Pins.
+**Mist** is an AI-agent-first, deterministic 3D game engine written in pure [Rain `0.12.0`](https://github.com/robertguss/rain), with baked-in procedural SDF/CSG 3D modeling and native Vercel Preview / Figma-style spatial and temporal Review Pins.
 
 ---
 
@@ -33,9 +33,9 @@
 
 ---
 
-## 2. Package Layout & AOT Execution Model (Rain `0.12.0-dev`)
+## 2. Package Layout & AOT Execution Model (Rain `0.12.0`)
 
-Rain `0.12.0-dev` is strictly AOT-compiled with zero dynamic linking, zero runtime reflection, no escaping closures (`R105`), callback-sync-polymorphic `R606` (pure HOF callbacks such as `Sort.sort_by` allowed inside `when`, blocking/opaque callbacks rejected), real OS capability handlers restricted to the entry module (`R501`), `rain lock` forbidding a package from containing its own consumer (`tools/rain_pkg.py`), and `{ git, rev, subdir }` dependency support (`RF-09`). Mist's dual-manifest layout satisfies both in-repo siblings and external `{ git, rev }` or `{ git, rev, subdir = "engine" }` consumers cleanly:
+Rain `0.12.0` is strictly AOT-compiled with zero dynamic linking, zero runtime reflection, no escaping closures (`R105`), callback-sync-polymorphic `R606` (pure HOF callbacks such as `Sort.sort_by` allowed inside `when`, blocking/opaque callbacks rejected), real OS capability handlers restricted to the entry module (`R501`), `rain lock` forbidding a package from containing its own consumer (`tools/rain_pkg.py`), and `{ git, rev, subdir }` dependency support (`RF-09`). Mist's dual-manifest layout satisfies both in-repo siblings and external `{ git, rev }` or `{ git, rev, subdir = "engine" }` consumers cleanly:
 
 ### Dual-Manifest Repository & Consumer Layout
 A 6-line root `rain.toml` (`src_dir = "engine/src"`) serves external `{ git, rev }` consumers, while `engine/rain.toml` (`src_dir = "src"`) serves in-repo sibling consumers (`examples/courier/` depending on `../../engine`) with identical `import mist.Mist` syntax:
@@ -104,7 +104,7 @@ my_game/
 ### Pillar 1 — Deterministic 60 Hz Simulation, Generational ECS & Field-Level Replay Diffs
 - **Fixed timestep & host clock:** Strictly 60 Hz (`dt = 1.0 / 60.0` seconds) with zero dependence on wall-clock delta inside simulation. In live `mist play`, a monotonic integer-ms host accumulator (`elapsed_ms * 60`, consuming `1000` units per tick, bounded catch-up, explicit pause on overload) advances ticks and records quantized accepted input per tick (including touch controls, focus-loss release, and input sequence numbers).
 - **Pure simulation boundary:** `Geometry`, `Ecs`, `Sdf`, `Physics`, and `GameApp.step` declare **zero OS effects**. `bin/mist` lexically bans ambient `print_int`, `print_float`, `bytes_print`, and `slice_print` calls across engine and game `.rain` modules (and `sim_*` calls outside `test "..."` blocks / explicit fault-aware helpers).
-- **Generational ECS (`engine/src/ecs.rain`):** Although Rain `0.12.0-dev` supports `Pool(T)` on struct fields (`RF-02`), `PoolHandle(T, r)` cannot be stored in `List` (`R303`) and `Pool` lacks an iteration API for deterministic snapshots/replays. Mist therefore uses a region-free `Free` value ID:
+- **Generational ECS (`engine/src/ecs.rain`):** Although Rain `0.12.0` supports `Pool(T)` on struct fields (`RF-02`), `PoolHandle(T, r)` cannot be stored in `List` (`R303`) and `Pool` lacks an iteration API for deterministic snapshots/replays. Mist therefore uses a region-free `Free` value ID:
   ```text
   derive(Eq, Hash, Ord)
   pub value struct EntityId { slot: u32, gen: u32 }

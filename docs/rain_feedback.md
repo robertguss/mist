@@ -1,8 +1,8 @@
 # Rain Dogfooding Feedback Log
 
-Confirmed compiler, runtime, and stdlib limitations discovered while building **Mist** against Rain `0.11.0` (`d88b157`, `linux-x86_64`), and their resolution status as of Rain **`0.12.0-dev`** (`cfe9a64`, Batch A + Batch B merged on `robertguss/rain` `main`).
+Confirmed compiler, runtime, and stdlib limitations discovered while building **Mist** against Rain `0.11.0` (`d88b157`, `linux-x86_64`), and their resolution status as of released Rain **`0.12.0`** (`17b83fc`, tag `v0.12.0`).
 
-| ID | Component | Original Observation (Rain `0.11.0`) | Status (`Rain 0.12.0-dev`) & Mist Adoption |
+| ID | Component | Original Observation (Rain `0.11.0`) | Status (`Rain 0.12.0`) & Mist Adoption |
 | --- | --- | --- | --- |
 | `RF-01` | `rainc` codegen / module resolution | A local `module Math` importing `std.Math` passed `rain check`, then failed C compilation with `call to undeclared function 'rain_Math_cos'`. | **Resolved (Batch A, `0c84e37`):** `rainc` now rejects stdlib/local module-name collisions cleanly with `R401`. Mist keeps unambiguous `Geometry` and `MistCli` module names. |
 | `RF-02` | `Pool(T)` / `PoolHandle(T, r)` | `pool_push(inout w.entities, ...)` failed `R302`, `pool_get(read w.entities, h)` failed `R109`, `List(PoolHandle(...))` failed `R303`, and `Pool` had no iteration or `Int -> PoolHandle` API. | **Partially resolved (Batch B, `2590f62`):** `pool_*` and `arena_*` now work directly on rooted struct fields (`w.entities`, `w.nodes`) with field-qualified `Arena` regions. `List(PoolHandle)` and `Pool` iteration remain unimplemented, so Mist `Ecs.World` stays on region-free `EntityId { slot: u32, gen: u32 }`. |

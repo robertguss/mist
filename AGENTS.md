@@ -3,14 +3,14 @@
 Working guidelines for AI agents collaborating on **Mist**.
 
 ## Authority Order
-1. [`DESIGN.md`](DESIGN.md) — Locked architecture, Rain `0.12.0-dev` contracts, trust boundary, and non-goals.
+1. [`DESIGN.md`](DESIGN.md) — Locked architecture, Rain `0.12.0` contracts, trust boundary, and non-goals.
 2. [`docs/roadmap.md`](docs/roadmap.md) — Strictly dependency-ordered phases and exit gates.
-3. Rain `0.12.0-dev` reference (`rain doc <Module>`, `rain audit --json`, and `robertguss/rain` `docs/REFERENCE.md`).
+3. Rain `0.12.0` reference (`rain doc <Module>`, `rain audit --json`, and `robertguss/rain` `docs/REFERENCE.md`).
 
 Do not violate any locked decision in `DESIGN.md` without explicit human approval. Keep documentation lean and living—update `DESIGN.md` and `docs/roadmap.md` whenever behavior or phase status changes so docs always match code truth.
 
 ## Code & Hygiene Rules
-- **Pinned toolchain:** Rain **`0.12.0-dev`** (`clang`, `ar`, `python3 3.11+`).
+- **Pinned toolchain:** Rain **`0.12.0`** (`clang`, `ar`, `python3 3.11+`).
 - **Zero code comments:** Never write comments in `.rain`, `.py`, `.js`, `.css`, `.html`, or any source file. Enforce `rain check --forbid-comments` and `rain format --check --forbid-comments` on `.rain` files and language-specific lexical comment scans on `bin/` (allowing only byte-0 `#!/usr/bin/env python3` on executable `bin/mist`) and `engine/web/`. Put rationale in Markdown docs, executable tests, and commit messages.
 - **Zero repository build or binary bloat:** Never commit binaries, build artifacts, or generated PNG/snapshot captures. Rain caches live under `~/.cache/rain`; local pin PNGs, mesh caches, lockfile, control descriptor, and `.snap.json` snapshots live under gitignored `.mist/`. Use `/tmp` for throwaway scratch.
 - **Minimum error surface (KISS / YAGNI):** Prefer one clean, composable path over duplicate knobs or speculative abstractions. Keep modules focused and functions short.
