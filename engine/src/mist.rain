@@ -26,7 +26,7 @@ import std.Path
 import std.Sort
 import std.Str
 
-pub const MIST_VERSION: Slice(static) = str_slice("0.1.0")
+pub const MIST_VERSION: Slice(static) = str_slice("0.1.1-dev")
 pub const FIXED_TICK_HZ: Int = 60
 pub const FIXED_DT: Float64 = 0.016666666666666666
 pub const STATE_SCHEMA_VERSION: Int = 1
@@ -4206,7 +4206,7 @@ test "version_banner and run_app_result support linear GameApp" {
     expect_eq(FIXED_TICK_HZ, 60)
     match version_banner() {
         ok(b) => {
-            expect(bytes_eq(read b, "mist 0.1.0"))
+            expect(bytes_eq(read b, "mist 0.1.1-dev"))
         }
         err(e) => {
             expect(sim_is_active())

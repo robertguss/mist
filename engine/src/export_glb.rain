@@ -184,7 +184,7 @@ fn append_buffer_view_json(out: inout ByteBuf, byte_offset: Int, byte_length: In
 
 fn build_gltf_json_chunk(model: read ExtractedModel, plans: read List(GlbGroupPlan), bin_padded_len: Int, out: inout ByteBuf) -> Result(Unit, ExportError) {
     let pn = list_len(read plans)
-    try map_err(buf_append_slice(inout out, str_slice("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Mist 0.1.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[")), |_| => ExportError.Oom)
+    try map_err(buf_append_slice(inout out, str_slice("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Mist 0.1.1-dev\"},\"scene\":0,\"scenes\":[{\"nodes\":[")), |_| => ExportError.Oom)
     for i in 0 .. pn {
         if i > 0 {
             try map_err(buf_push_byte(inout out, 44), |_| => ExportError.Oom)
