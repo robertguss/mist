@@ -1,4 +1,4 @@
-# Mist — Design Specification (`0.1.0-dev`)
+# Mist — Design Specification (`0.1.0`)
 
 **Mist** is an AI-agent-first, deterministic 3D game engine written in pure [Rain `0.12.0`](https://github.com/robertguss/rain), with baked-in procedural SDF/CSG 3D modeling and native Vercel Preview / Figma-style spatial and temporal Review Pins.
 
@@ -285,7 +285,7 @@ It proves all pillars simultaneously:
 - **Avoid Rain `0.11.0` stdlib module-name collision:** Do not name local modules `Math` or `Cli` (`RF-01`); use `Geometry` (`geometry.rain`) and `MistCli` (`mist_cli.rain`).
 - **Zero repository build or binary bloat:** Rain caches stay in `~/.cache/rain`; generated pin PNGs, mesh caches, lockfile, control descriptor, and `.snap.json` snapshots stay in gitignored `.mist/`.
 - **100% local, zero telemetry:** No accounts, no cloud dependencies, no external API keys required.
-- **Pre-1.0 SemVer (`0.<minor>.<patch>`):** Single canonical version string (`0.1.0-dev` synced across `rain.toml`, `engine/rain.toml`, and `MIST_VERSION`); never bump to `1.0.0` without explicit human sign-off.
+- **Pre-1.0 SemVer (`0.<minor>.<patch>`):** Single canonical version string (`0.1.0` synced across `rain.toml`, `engine/rain.toml`, and `MIST_VERSION`); never bump to `1.0.0` without explicit human sign-off.
 - **Platform targets:** macOS (Apple Silicon) + Linux for the engine; modern desktop & iPhone Safari/Chrome for the local browser viewport.
 
 ### Intentionally Left Out of `v0.1.0` (Deferred to `v0.2+`)

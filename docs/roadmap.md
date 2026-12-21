@@ -1,4 +1,4 @@
-# Mist Roadmap (`0.1.0-dev` -> `0.2+`)
+# Mist Roadmap (`0.1.0` -> `0.2+`)
 
 This roadmap breaks [`DESIGN.md`](../DESIGN.md) into strictly dependency-ordered vertical slices. No phase exit gate depends on a later phase. Every slice ships positive and negative automated fixtures verified on **Rain `0.11.0`**.
 
@@ -107,7 +107,7 @@ This roadmap breaks [`DESIGN.md`](../DESIGN.md) into strictly dependency-ordered
   - `768x768` 4-angle `mist model sheet` (`< 150 ms` target): `stone_arch` **`76.14 ms` p50**, `floating_island` **`81.96 ms` p50**, `robot` **`124.23 ms` p50**
   - Streaming `.glb` export (`model 1`, `2.60 MiB`): **`58.49 ms` p50** (`59.04 ms` p95)
   - Determinism parity: `x86_64-linux` `-O0 == --release` bit-identical (`courier_showcase_win.json` = `28005d404024af39a00a10501787237df2d976478e8482e537cbc58f93f01412`, `courier_showcase_fall.json` = `457162b927cd338e5e0635f6423108651489153c617e748ffe0f8f21061e2a43`); run `./bin/mist test examples/courier --json` on `aarch64-macos` to confirm cross-arch parity prior to tagging `v0.1.0`.
-- [x] Finalized [`docs/rain_feedback.md`](rain_feedback.md) (`RF-01`–`RF-13`), passed `rain audit --json --forbid-comments src/main.rain` (`ok: true`, `panic_sites: []`, `ffi: []`, `errors: []`), passed all 5 phase integration suites (`test_phase1.py`–`test_phase5.py`), and kept version at `0.1.0-dev` awaiting explicit human sign-off before tagging **`v0.1.0`**.
+- [x] Finalized [`docs/rain_feedback.md`](rain_feedback.md) (`RF-01`–`RF-13`), passed `rain audit --json --forbid-comments src/main.rain` (`ok: true`, `panic_sites: []`, `ffi: []`, `errors: []`), passed all 5 phase integration suites (`test_phase1.py`–`test_phase5.py`), verified bit-identical `linux-x86_64` and `darwin-arm64` SHA-256 replay & mesh parity on Rain `0.12.0`, and tagged **`v0.1.0`**.
 
 ---
 

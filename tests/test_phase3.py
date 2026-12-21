@@ -8,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 import tokenize
+import tomllib
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -260,7 +261,8 @@ def test_mcp_stdio_session():
             assert init_rep["id"] == 1
             assert init_rep["result"]["protocolVersion"] == "2024-11-05"
             assert init_rep["result"]["serverInfo"]["name"] == "mist"
-            assert init_rep["result"]["serverInfo"]["version"] == "0.1.0-dev"
+            expected_ver = tomllib.loads((ROOT / "rain.toml").read_text(encoding="utf-8"))["package"]["version"]
+            assert init_rep["result"]["serverInfo"]["version"] == expected_ver
 
             assert proc.stdin is not None
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")

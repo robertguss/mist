@@ -836,7 +836,7 @@ fn bytes_contains_str(hay: read Bytes, needle: Slice(static)) -> Bool {
 }
 
 test "mcp protocol handles initialize notifications tools_list ping calls and errors" {
-    let ver = str_slice("0.1.0-dev")
+    let ver = str_slice("0.1.0")
     match handle_json_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}", ver) {
         err(e) => {
             expect(Eq.eq(read e, read McpError.Oom))
